@@ -14,7 +14,7 @@ permissions:
   contents: read
 jobs:
   verify:
-    uses: HelmAIlabs/github-ci-workflows/.github/workflows/verify.yml@FULL_COMMIT_SHA
+    uses: HelmAIlabs/github-ci/.github/workflows/verify.yml@FULL_COMMIT_SHA
     with:
       node: 24
 ```
