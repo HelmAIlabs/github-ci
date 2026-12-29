@@ -1,0 +1,50 @@
+name: Verify Node project
+on:
+  workflow_call:
+    inputs:
+      node:
+        type: number
+        default: 24
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: ${{ inputs.node }}
+          package-manager-cache: false
+      - name: Install locked dependencies and verify
+        shell: bash
+        run: |
+          managers=()
+          if [[ -f package-lock.json ]]; then managers+=(npm); fi
+          if [[ -f pnpm-lock.yaml ]]; then managers+=(pnpm); fi
+          if [[ -f yarn.lock ]]; then managers+=(yarn); fi
+          [[ ${#managers[@]} == 1 ]] || { echo 'Expected one supported lockfile'; exit 1; }
+          pm=${managers[0]}
+          if [[ "$pm" == npm ]]; then
+            npm ci
+          else
+            version=$(node -p "require('./package.json').packageManager")
+            [[ "$version" =~ ^$pm@[0-9]+\.[0-9]+\.[0-9]+(\+sha[0-9]+\.[a-f0-9]+)?$ ]] || exit 1
+            npm install --global corepack@0.34.5
+            corepack enable
+            if [[ "$pm" == yarn && "$version" != yarn@1.* ]]; then
+              yarn install --immutable
+            else
+              "$pm" install --frozen-lockfile
+            fi
+          fi
+          has_script() {
+            node -e 'process.exit(Object.hasOwn(require("./package.json").scripts || {}, process.argv[1]) ? 0 : 1)' "$1"
+          }
+          for script in lint locale:check typecheck check test; do
+            if has_script "$script"; then "$pm" run "$script"; fi
+          done
+          if has_script build:ci; then "$pm" run build:ci; else "$pm" run build; fi
