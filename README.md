@@ -27,3 +27,9 @@ This repository's `Verify reusable workflow` job calls `verify.yml` itself
 against npm, pnpm, Yarn Classic and Yarn Berry fixtures. The fixtures have no
 dependencies and check the install, script discovery and build order through the
 same reusable workflow used by callers.
+
+This CI template does not install SEO monitoring. Sites connected to the central
+SEO Onsite platform are registered there and need GA4/GSC resources and tracking
+on the website; they do not add a second workflow, cron, or Google credentials to
+the repository. Production release notification, when needed, is an optional
+step after the existing Deploy succeeds.
