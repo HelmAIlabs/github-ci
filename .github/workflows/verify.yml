@@ -5,6 +5,10 @@ on:
       node:
         type: number
         default: 24
+      working-directory:
+        description: Directory containing the lockfile and package.json
+        type: string
+        default: .
 permissions:
   contents: read
 jobs:
@@ -20,8 +24,16 @@ jobs:
           node-version: ${{ inputs.node }}
           package-manager-cache: false
       - name: Install locked dependencies and verify
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working-directory }}
         shell: bash
         run: |
+          [[ -n "$WORKING_DIRECTORY" && "$WORKING_DIRECTORY" != /* &&
+             "/$WORKING_DIRECTORY/" != *"/../"* && -d "$WORKING_DIRECTORY" ]] || {
+            echo "Invalid or missing working-directory: $WORKING_DIRECTORY"
+            exit 1
+          }
+          cd -- "$WORKING_DIRECTORY"
           managers=()
           if [[ -f package-lock.json ]]; then managers+=(npm); fi
           if [[ -f pnpm-lock.yaml ]]; then managers+=(pnpm); fi

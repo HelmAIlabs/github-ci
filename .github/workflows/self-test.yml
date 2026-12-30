@@ -1,0 +1,24 @@
+name: Verify reusable workflow
+on:
+  pull_request:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - fixture: npm-build-fallback
+            working-directory: tests/fixtures/npm
+          - fixture: pnpm
+            working-directory: tests/fixtures/pnpm
+          - fixture: yarn-classic
+            working-directory: tests/fixtures/yarn-classic
+          - fixture: yarn-berry
+            working-directory: tests/fixtures/yarn-berry
+    uses: ./.github/workflows/verify.yml
+    with:
+      working-directory: ${{ matrix.working-directory }}
