@@ -11,7 +11,7 @@ description: 初始化、检查或升级项目自有的 GitHub Actions Verify、
 
 需要部署时使用 `--shared --deploy --require APP_ORIGIN --require CLOUDFLARE_API_TOKEN`，按项目替换字段。部署前必须验证成功。生产默认只允许 main 手动发布，--staging develop 开启 develop 推送到 staging，只有明确授权才加 --auto-prod。部署步骤、环境与字段声明留在调用仓库。已有工作流先在临时副本生成并比较，不直接并行启用。
 
-共享引用固定到审核过的提交。升级时审核公开仓库差异，更新 assets/shared.yml 和调用项目中的 SHA。可用 Dependabot 的 github-actions 更新自动提 PR。不要传递 secrets: inherit。
+共享引用固定到审核过的提交。升级时审核公开仓库差异，更新 scripts/init.py 中 VERIFY_REF 和调用项目中的 SHA。可用 Dependabot 的 github-actions 更新自动提 PR。不要传递 secrets: inherit。
 
 ## 独立工作流
 
@@ -33,6 +33,6 @@ github-ci 默认不生成 SEO 监控 workflow。已接入中央 SEO Onsite 的�
 
 ## 本地回归测试
 
-在 Skill 目录运行 `python3 scripts/test_init.py -v`、`python3 -m unittest discover -s assets/env-sync -p 'test_*.py'` 和 `node --test assets/hooks/changelog.test.mjs`。将 actionlint 加入 PATH 可同时校验三组工作流。测试仅使用临时 Git 仓库，不向 GitHub 推送或写入环境。
+在仓库根目录运行 `npm test` 和 `npm run build:ci`。将 actionlint 加入 PATH 可同时校验生成的三组工作流。测试仅使用临时 Git 仓库，不向 GitHub 推送或写入环境。
 
 已启用同步的 pre-push 在依赖缺失时会阻止推送。升级已有项目时，先比较生成的文件，确认保留项目检查，再重新运行 .githooks/install。

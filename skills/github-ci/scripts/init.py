@@ -1,11 +1,21 @@
 """Generate standalone files in the current repository. Preview unless --apply."""
 import argparse
+import importlib.util
 import json
 from pathlib import Path
 import re
 import subprocess
 
 assets = Path(__file__).resolve().parents[1] / "assets"
+VERIFY_REF = "48f99e8933781d68f3b6765565b86c80406ed2c8"
+SETUP = """      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: @NODE@
+          package-manager-cache: false
+@INSTALL@"""
 parser = argparse.ArgumentParser()
 parser.add_argument("--apply", action="store_true")
 mode = parser.add_mutually_exclusive_group()
@@ -34,19 +44,50 @@ def template(name):
     return (assets / name).read_text().rstrip()
 
 
+def shared_caller(branches, node):
+    return f"""name: CI
+on:
+  pull_request:
+  workflow_dispatch:
+  push:
+    branches: {json.dumps(branches)}
+permissions:
+  contents: read
+jobs:
+  verify:
+    uses: HelmAIlabs/github-ci/.github/workflows/verify.yml@{VERIFY_REF}
+    with:
+      node: {node}"""
+
+
+def env_sync_module():
+    spec = importlib.util.spec_from_file_location(
+        "github_ci_env_sync", assets / "env-sync" / "sync.py"
+    )
+    require(spec and spec.loader, "Missing built-in env-sync module")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def schema():
     fields = {}
     group = None
+    sync = env_sync_module()
     for line in Path(".env.github.example").read_text().splitlines():
         line = line.strip()
         if line in ("# [variables]", "# [secrets]"):
             group = line[3:-1]
         elif line and not line.startswith("#"):
-            key, sep, _ = line.partition("=")
+            key, sep, value = line.partition("=")
             require(group and sep and re.fullmatch("[A-Z][A-Z_0-9]*", key)
                     and key not in fields and not key.startswith(("GITHUB_", "RUNNER_"))
                     and key not in ("PATH","BASH_ENV","NODE_OPTIONS","LD_PRELOAD","ENV","SHELL"),
                     "Invalid, duplicate or reserved schema field")
+            require(
+                group != "variables" or not sync.variable_looks_secret(key, value),
+                "Secret-like field must use [secrets]: " + key,
+            )
             fields[key] = group
     require(fields and set(args.require) <= fields.keys(), "Check schema and required fields")
     return fields
@@ -75,8 +116,7 @@ def workflows():
                 all(p.name == "ci.yml" for p in directory.glob("*.y*ml")),
                 "Existing workflows detected; generate in a temporary copy and merge manually")
         branches = ["main"] + ([args.staging] if args.staging else [])
-        caller = template("shared.yml").replace("@BRANCHES@", json.dumps(branches))
-        caller = caller.replace("@NODE@", str(args.node))
+        caller = shared_caller(branches, args.node)
         target = ".github/workflows/ci.yml"
         if not args.deploy:
             files[target] = caller + "\n"
@@ -91,7 +131,7 @@ def workflows():
         pushes.append(args.staging)
         guard += " || github.ref == 'refs/heads/"+args.staging+"'"
     replacements = {
-        "SETUP":template("setup.yml"),
+        "SETUP":SETUP,
         "NODE":str(args.node),
         "INSTALL":"\n".join("      - run: "+cmd for cmd in install),
         "CHECKS":"\n".join("      - run: "+pm+" run "+key for key in checks),
@@ -137,12 +177,12 @@ if args.workflows or args.shared:
 if args.changelog or args.env_sync:
     files[".githooks/install"] = template("hooks/install")+"\n"
 if args.changelog:
-    for name in ("post-merge","changelog.mjs","changelog.test.mjs"):
+    for name in ("post-merge","changelog.mjs"):
         files[".githooks/"+name] = template("hooks/"+name).replace("REPO_SLUG",repo)+"\n"
 if args.env_sync:
     schema()
     require(args.require, "Specify required fields before enabling sync")
-    for name in ("sync.py","pre_push.py","sync.sh"):
+    for name in ("sync.py","sync.sh"):
         files[".githooks/lib/env-sync/"+name]=template("env-sync/"+name)+"\n"
     files[".githooks/pre-push"]=template("hooks/pre-push")+"\n"
     branches={"main":{"environment":"prod","envFile":".env.github.prod.local"}}

@@ -15,19 +15,9 @@ if [[ -z "$current" ]]; then
     fi
   done
 fi
-if [[ -f .githooks/changelog.test.mjs ]]; then
-  node --test .githooks/changelog.test.mjs
-fi
 if [[ -f .githooks/project-install ]]; then bash .githooks/project-install; fi
-if [[ -f .githooks/lib/env-sync/pre_push.py ]]; then
-  mapping=$(python3 -I -B - <<'PY'
-import json,runpy
-m=runpy.run_path(".githooks/lib/env-sync/pre_push.py")
-data=m["config"]()
-m["verify_url"](data["repo"],m["git"]("remote","get-url","--push","origin"))
-print(json.dumps(data,sort_keys=True,separators=(",",":")))
-PY
-)
+if [[ -f .githooks/lib/env-sync/sync.py ]]; then
+  mapping=$(python3 -I -B .githooks/lib/env-sync/sync.py --snapshot)
   git config --local github-ci.envMap "$mapping"
   echo "已绑定环境映射；推送对应分支会同步 GitHub 环境，包括 git push --dry-run。"
 fi

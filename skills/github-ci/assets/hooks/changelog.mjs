@@ -49,6 +49,7 @@ export function update(before, after, cwd = process.cwd()) {
       cwd,
       encoding: "utf8",
       maxBuffer: 16 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "pipe"],
     }).trim();
   const file = cwd + "/CHANGELOG.md";
   const doc = existsSync(file)
@@ -189,7 +190,13 @@ export function update(before, after, cwd = process.cwd()) {
   // A newer push may have completed first. Keep entries in main ancestry order.
   let index = doc.length;
   for (const m of doc.matchAll(/^<!-- push:([0-9a-f]{40}) -->$/gm)) {
-    if (git("merge-base", m[1], after) === m[1]) {
+    let ancestor = false;
+    try {
+      ancestor = git("merge-base", m[1], after) === m[1];
+    } catch {
+      // A shallow clone may not contain commits referenced by older entries.
+    }
+    if (ancestor) {
       index = m.index;
       break;
     }

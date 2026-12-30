@@ -11,4 +11,4 @@ snapshot=$(git config --local --get github-ci.envMap) || {
   echo "环境映射尚未安装，请核对后运行 .githooks/install。" >&2
   exit 1
 }
-python3 -I -B "$dir/lib/env-sync/pre_push.py" --run "$snapshot" "$@" < "$refs"
+bash "$dir/lib/env-sync/sync.sh" --run "$snapshot" "$@" < "$refs"
