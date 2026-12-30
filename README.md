@@ -46,7 +46,9 @@ against npm, pnpm, Yarn Classic and Yarn Berry fixtures. The fixtures have no
 dependencies and check the install, script discovery and build order through the
 same reusable workflow used by callers. The `skill` job calls the same workflow
 against the repository root to run the complete generator, hook and environment
-sync regression suite.
+sync regression suite. The `lint` job installs a checksum-verified `actionlint`
+release, validates the repository workflows and reruns the regression suite with
+generated workflow validation enabled.
 
 ## 网站与 SEO Onsite
 
