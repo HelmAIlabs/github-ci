@@ -1,0 +1,4 @@
+/github-ci.zip
+.DS_Store
+__pycache__/
+.env*

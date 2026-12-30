@@ -1,0 +1,4 @@
+interface:
+  display_name: "GitHub CI"
+  short_description: "生成项目独立的 GitHub CI 工作流和本地 Git 钩子"
+  default_prompt: "使用 $github-ci 检查当前项目，并生成独立的 Verify、Config、Deploy 工作流。"

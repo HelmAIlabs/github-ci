@@ -22,3 +22,5 @@ jobs:
     uses: ./.github/workflows/verify.yml
     with:
       working-directory: ${{ matrix.working-directory }}
+  skill:
+    uses: ./.github/workflows/verify.yml

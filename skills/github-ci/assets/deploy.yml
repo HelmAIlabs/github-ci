@@ -1,0 +1,35 @@
+name: Deploy
+on:
+  workflow_dispatch:
+@PUSH@
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/verify.yml
+  config:
+    needs: verify
+    uses: ./.github/workflows/config.yml
+  deploy:
+    needs: [verify, config]
+    if: >-
+      !cancelled() && (@GUARD@) &&
+      (github.event_name == 'workflow_dispatch' ||
+       (needs.verify.result == 'success' && needs.config.result == 'success'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: ${{ github.ref == 'refs/heads/main' && 'prod' || 'staging' }}
+    concurrency:
+      group: deploy-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+@SETUP@
+      - name: Deploy with project adapter
+        env:
+@ENV@
+        run: |
+          for key in @REQUIRED@; do
+            [[ -n "${!key}" ]] || { echo "::error::Missing $key"; exit 1; }
+          done
+          @PM@ run ci:deploy

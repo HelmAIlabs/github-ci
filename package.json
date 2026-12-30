@@ -1,0 +1,8 @@
+{
+  "name": "github-ci",
+  "private": true,
+  "scripts": {
+    "test": "python3 skills/github-ci/scripts/test_init.py -v && python3 -m unittest discover -s skills/github-ci/assets/env-sync -p 'test_*.py' -v && node --test skills/github-ci/assets/hooks/changelog.test.mjs",
+    "build:ci": "node --check skills/github-ci/assets/hooks/changelog.mjs && python3 -c 'import pathlib,sys; [compile(pathlib.Path(name).read_text(), name, \"exec\") for name in sys.argv[1:]]' skills/github-ci/scripts/init.py skills/github-ci/assets/env-sync/sync.py skills/github-ci/assets/env-sync/pre_push.py"
+  }
+}

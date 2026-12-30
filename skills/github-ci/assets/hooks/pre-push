@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+dir="$(git rev-parse --show-toplevel)/.githooks"
+refs=$(mktemp)
+trap 'rm -f "$refs"' EXIT
+cat > "$refs"
+if [[ -f "$dir/project-checks" ]]; then
+  bash "$dir/project-checks" "$@" < "$refs"
+fi
+snapshot=$(git config --local --get github-ci.envMap) || {
+  echo "环境映射尚未安装，请核对后运行 .githooks/install。" >&2
+  exit 1
+}
+python3 -I -B "$dir/lib/env-sync/pre_push.py" --run "$snapshot" "$@" < "$refs"

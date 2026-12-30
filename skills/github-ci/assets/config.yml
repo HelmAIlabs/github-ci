@@ -1,0 +1,25 @@
+name: Config
+on:
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  config:
+    if: @GUARD@
+    runs-on: ubuntu-latest
+    environment: ${{ github.ref == 'refs/heads/main' && 'prod' || 'staging' }}
+    steps:
+      - name: Check required settings
+        env:
+@ENV@
+        shell: bash
+        run: |
+          missing=0
+          for key in @REQUIRED@; do
+            if [[ -z "${!key}" ]]; then
+              echo "::error::Missing $key"
+              missing=1
+            fi
+          done
+          exit "$missing"

@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "${1:-0}" == 0 && "$(git branch --show-current)" == main ]] || exit 0
+before=$(git rev-parse ORIG_HEAD)
+after=$(git rev-parse HEAD)
+# Do not duplicate entries when fast-forwarding to an already published main.
+if git merge-base --is-ancestor "$after" refs/remotes/origin/main 2>/dev/null; then
+  exit 0
+fi
+if [[ -L CHANGELOG.md ]] || git check-ignore -q -- CHANGELOG.md; then
+  echo "CHANGELOG.md 是符号链接或被忽略，跳过写入。" >&2
+  exit 1
+fi
+if [[ -n "$(git status --porcelain --untracked-files=all -- CHANGELOG.md)" ]]; then
+  echo "CHANGELOG.md 有本地修改，未覆盖。请先处理修改再补记 $before..$after。" >&2
+  exit 1
+fi
+node .githooks/changelog.mjs "$before" "$after"
+if [[ -f CHANGELOG.md ]]; then
+  git add -- CHANGELOG.md
+fi
+if ! git diff --cached --quiet -- CHANGELOG.md; then
+  git commit --only -m "docs: 更新变更日志 ${after:0:7}" -- CHANGELOG.md
+fi
