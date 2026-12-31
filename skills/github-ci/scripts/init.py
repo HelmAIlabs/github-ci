@@ -60,6 +60,11 @@ parser.add_argument(
     action="store_true",
     help="Write new files; without it, only preview what would be generated",
 )
+parser.add_argument(
+    "--upgrade",
+    action="store_true",
+    help="Allow updating existing github-ci-managed files after preview and confirmation",
+)
 mode = parser.add_mutually_exclusive_group()
 mode.add_argument(
     "--workflows",
@@ -102,6 +107,11 @@ parser.add_argument(
     "--parallel-verify",
     action="store_true",
     help="Split atomic Verify scripts into parallel checks, unit and build jobs",
+)
+parser.add_argument(
+    "--code-review",
+    action="store_true",
+    help="Generate a blocking pre-commit hook using package.json ci:review",
 )
 parser.add_argument("--node", type=int, default=24, help="Node.js version (default: 24)")
 parser.add_argument(
@@ -492,7 +502,7 @@ require(
     "--verify-script and --parallel-verify are mutually exclusive",
 )
 require(
-    args.workflows or args.shared or args.changelog or args.env_sync,
+    args.workflows or args.shared or args.changelog or args.env_sync or args.code_review,
     "Select an explicit mode: --shared (one ci.yml) or --workflows "
     "(verify.yml + config.yml + deploy.yml). For bare $github-ci, confirm the mode first.",
 )
@@ -508,8 +518,11 @@ load_deploy_manifest()
 files = {}
 if args.workflows or args.shared:
     workflows()
-if args.changelog or args.env_sync:
+if args.changelog or args.env_sync or args.code_review:
     files[".githooks/install"] = template("hooks/install")+"\n"
+if args.code_review:
+    files[".githooks/pre-commit"] = template("hooks/pre-commit")+"\n"
+    files[".githooks/lib/review.py"] = template("hooks/review.py")+"\n"
 if args.changelog:
     for name in ("post-merge","changelog.mjs"):
         files[".githooks/"+name] = template("hooks/"+name).replace("REPO_SLUG",repo)+"\n"
@@ -564,23 +577,37 @@ if args.env_sync:
 
 pending=[]
 conflicts=[]
+updates=[]
 for name, content in files.items():
     path=Path(name)
     require(not any(p.is_symlink() for p in (path,*path.parents)), "Unsafe symlink "+name)
     if path.exists():
         require(path.is_file(), "Expected regular file "+name)
         if path.read_text()!=content:
-            conflicts.append(name)
+            if args.upgrade:
+                updates.append(path)
+            else:
+                conflicts.append(name)
     else:
         pending.append(path)
 for path in pending:
     print("new", path)
-require(not conflicts,"Preserve existing files; compare manually: "+", ".join(conflicts))
+for path in updates:
+    print("update", path)
+require(
+    not conflicts,
+    "Managed files differ; projects must not edit github-ci-managed files. "
+    "Run again with --upgrade to preview managed updates after review/confirmation: "
+    + ", ".join(conflicts),
+)
 if args.apply:
-    for path in pending:
+    for path in [*pending, *updates]:
         path.parent.mkdir(parents=True,exist_ok=True)
-        with path.open("x") as out:
-            out.write(files[str(path)])
-        if path.name in ("pre-push","post-merge","install","sync.sh"):
+        if path in pending:
+            with path.open("x") as out:
+                out.write(files[str(path)])
+        else:
+            path.write_text(files[str(path)], encoding="utf-8")
+        if path.name in ("pre-commit","pre-push","post-merge","install","sync.sh","review.py"):
             path.chmod(0o755)
-print("Generated" if args.apply else "Preview",len(pending),"files for",repo)
+print("Generated" if args.apply else "Preview",len(pending)+len(updates),"files for",repo)

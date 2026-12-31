@@ -12,20 +12,19 @@ INIT="$SCRIPT_DIR/init.py"
 
 usage() {
   cat <<'EOF'
-Usage: init-project.sh [--yes] <project-name-or-path> [init.py options...]
+Usage: init-project.sh <project-name-or-path> [init.py options...]
 
 With only a project name, defaults to:
   --workflows --parallel-verify --staging dev_ci
 
-The generator always previews first. Use --yes to apply after the preview
-without an interactive prompt. Do not pass --apply directly.
+The generator always previews first and asks for confirmation in a terminal.
+Do not pass --apply directly. Use init.py with --upgrade for managed updates.
 EOF
 }
 
-assume_yes=0
 if [[ "${1:-}" == "--yes" ]]; then
-  assume_yes=1
-  shift
+  echo "--yes is not supported; review the preview and confirm interactively." >&2
+  exit 2
 fi
 if [[ $# -lt 1 || "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
   usage
@@ -37,7 +36,7 @@ project="$1"
 shift
 for arg in "$@"; do
   if [[ "$arg" == "--apply" ]]; then
-    echo "init-project.sh previews before applying; use --yes instead of --apply" >&2
+    echo "init-project.sh previews before applying; confirm interactively instead of passing --apply" >&2
     exit 2
   fi
 done
@@ -81,15 +80,13 @@ run_init() {
 }
 
 run_init "$@"
-if [[ $assume_yes -eq 0 && ! -t 0 ]]; then
-  echo "Preview only. Re-run with --yes to apply." >&2
+if [[ ! -t 0 ]]; then
+  echo "Preview only. Run in a terminal to confirm, or invoke init.py with --apply after explicit confirmation." >&2
   exit 0
 fi
-if [[ $assume_yes -eq 0 ]]; then
-  read -r -p "Apply these changes? [y/N] " answer
-  case "$answer" in
-    y|Y|yes|YES) ;;
-    *) echo "Preview only; nothing written." >&2; exit 0 ;;
-  esac
-fi
+read -r -p "Apply these changes? [y/N] " answer
+case "$answer" in
+  y|Y|yes|YES) ;;
+  *) echo "Preview only; nothing written." >&2; exit 0 ;;
+esac
 run_init "$@" --apply

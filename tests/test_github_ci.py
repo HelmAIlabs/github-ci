@@ -691,7 +691,7 @@ class Generator(unittest.TestCase):
         self.assertNotIn("pnpm run check", verify)
         self.assertNotIn("  checks:\n", verify)
 
-    def test_init_project_wrapper_accepts_explicit_mode(self):
+    def test_init_project_wrapper_accepts_explicit_mode_without_bypass(self):
         (self.root / "pnpm-lock.yaml").touch()
         (self.root / "package.json").write_text(
             json.dumps(
@@ -725,16 +725,122 @@ class Generator(unittest.TestCase):
             "--workflows",
             "--require",
             "TOKEN",
+            success=False,
+            error="--yes is not supported",
         )
-        self.assertTrue(
-            (self.root / ".github/workflows/verify.yml").is_file()
+        self.assertFalse((self.root / ".github").exists())
+
+    def test_managed_upgrade_previews_and_updates(self):
+        (self.root / "pnpm-lock.yaml").touch()
+        (self.root / "package.json").write_text(
+            json.dumps(
+                {
+                    "scripts": {
+                        "lint": "lint",
+                        "test": "test",
+                        "build:ci": "build",
+                        "ci:deploy": "deploy",
+                    },
+                    "packageManager": "pnpm@10.30.3",
+                }
+            )
         )
-        self.assertTrue(
-            (self.root / ".github/workflows/config.yml").is_file()
+        (self.root / ".env.github.example").write_text(
+            "# [secrets]\nTOKEN=\n"
         )
-        self.assertTrue(
-            (self.root / ".github/workflows/deploy.yml").is_file()
+        common = ("--workflows", "--require", "TOKEN")
+        self.generate(*common, "--apply")
+        verify = self.root / ".github/workflows/verify.yml"
+        self.assertNotIn("  checks:\n", verify.read_text())
+        self.generate(
+            *common,
+            "--parallel-verify",
+            success=False,
+            error="Managed files differ",
         )
+        preview = self.generate(
+            *common,
+            "--parallel-verify",
+            "--upgrade",
+        )
+        self.assertIn("update .github/workflows/verify.yml", preview)
+        self.assertNotIn("  checks:\n", verify.read_text())
+        self.generate(
+            *common,
+            "--parallel-verify",
+            "--upgrade",
+            "--apply",
+        )
+        self.assertIn("  checks:\n", verify.read_text())
+
+    def test_code_review_generates_pre_commit_hook(self):
+        (self.root / "package.json").write_text(
+            json.dumps(
+                {
+                    "scripts": {"build": "build"},
+                    "packageManager": "pnpm@10.30.3",
+                }
+            )
+        )
+        self.generate("--code-review", "--apply")
+        self.assertFalse((self.root / ".github").exists())
+        self.assertTrue((self.root / ".githooks/install").is_file())
+        pre_commit = self.root / ".githooks/pre-commit"
+        self.assertTrue(pre_commit.is_file())
+        self.assertTrue(pre_commit.stat().st_mode & 0o111)
+        self.assertIn("REVIEW_MODE=staged", pre_commit.read_text())
+        self.assertIn("python3 .githooks/lib/review.py", pre_commit.read_text())
+        self.assertIn("pnpm run ci:review", pre_commit.read_text())
+        review_script = self.root / ".githooks/lib/review.py"
+        self.assertTrue(review_script.is_file())
+        self.assertTrue(review_script.stat().st_mode & 0o111)
+
+    def test_bundled_review_blocks_and_passes(self):
+        (self.root / "staged.txt").write_text("BUG\n")
+        self.command("git", "add", "staged.txt")
+        bin_dir = self.root / "stub-bin"
+        bin_dir.mkdir()
+        codex = bin_dir / "codex"
+        codex.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "args = sys.argv[1:]\n"
+            "out = args[args.index('-o') + 1]\n"
+            "fail = os.environ.get('STUB_VERDICT') == 'fail'\n"
+            "result = {\n"
+            "  'verdict': 'fail' if fail else 'pass',\n"
+            "  'summary': 'stub',\n"
+            "  'findings': ([{'severity': 'high', 'file': 'staged.txt',\n"
+            "                 'title': 'bug', 'detail': 'fix it'}] if fail else []),\n"
+            "}\n"
+            "open(out, 'w').write(json.dumps(result))\n"
+        )
+        codex.chmod(0o755)
+        env = dict(
+            os.environ,
+            PATH=f"{bin_dir}:{os.environ['PATH']}",
+            REVIEW_MODE="staged",
+        )
+        review = ROOT / "skills/github-ci/assets/hooks/review.py"
+        passed = subprocess.run(
+            [sys.executable, str(review)],
+            cwd=self.root,
+            env=dict(env, STUB_VERDICT="pass"),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
+        failed = subprocess.run(
+            [sys.executable, str(review)],
+            cwd=self.root,
+            env=dict(env, STUB_VERDICT="fail"),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("blocking issues", failed.stderr)
 
     def test_manifest_requires_mode_confirmation(self):
         manifest = (

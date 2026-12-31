@@ -6,9 +6,14 @@ if [[ -n "$current" && "$current" != .githooks ]]; then
   echo "已有自定义 Git Hooks，未替换。" >&2
   exit 1
 fi
-dir=$(git rev-parse --absolute-git-dir)
+common_dir=$(git rev-parse --git-common-dir)
+case "$common_dir" in
+  /*) ;;
+  *) common_dir="$(cd "$common_dir" && pwd)" ;;
+esac
+hooks_dir="$common_dir/hooks"
 if [[ -z "$current" ]]; then
-  for hook in "$dir"/hooks/*; do
+  for hook in "$hooks_dir"/*; do
     if [[ -f "$hook" && -x "$hook" && "$hook" != *.sample ]]; then
       echo "已有钩子 $hook，未替换。" >&2
       exit 1

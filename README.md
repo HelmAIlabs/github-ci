@@ -33,23 +33,31 @@ python3 ~/Codex/github-ci/skills/github-ci/scripts/init.py \
 
 - `--parallel-verify`：忽略 `ci:verify`/`check`，按原子脚本拆成并行 `checks`（lint、locale:check、typecheck）、`unit`（test）、`build`（build:ci/build）job。
 - `--verify-script ci:verify`：显式指定完整验证脚本，适合 `check` 混入本地 E2E/Playwright 的项目；也可先提供 `ci:verify`。
+- `--code-review`：生成 `.githooks/pre-commit`、`.githooks/install` 与默认审查器 `.githooks/lib/review.py`。提交前设置 `REVIEW_MODE=staged`：项目有 `ci:review` 时优先使用，否则默认审查器调用已登录的 Codex CLI 审查暂存区 diff，发现 medium/high/critical 问题或 `verdict=fail` 时阻止 commit。当前只做本地提交前门禁，不生成 CI review job；安装 hook 运行 `.githooks/install`。
 - 独立工作流的 Config 会自动声明并接收 required secrets，Config 环境检查可与 Verify 并行启动。
 - 项目存在 `.github/config-sync.json` 时，会同时复制 `.github/github-ci/deploy.py` 和 `.github/github-ci/config_contract.py`，使用 manifest 驱动发布。
 
 也可使用快捷命令 `github-ci-init`（已安装到 `~/.local/bin`，软链到 `scripts/init-project.sh`），只传项目名即可使用默认并行方案：
 
 ```sh
-github-ci-init picplay-app          # 预览，确认后写入
-github-ci-init --yes picplay-app    # 非交互写入
+github-ci-init picplay-app          # 预览，终端确认后写入
 ```
 
 等价的脚本路径调用为：
 
 ```sh
-bash ~/Codex/github-ci/skills/github-ci/scripts/init-project.sh [--yes] <项目名或路径> [init.py 参数...]
+bash ~/Codex/github-ci/skills/github-ci/scripts/init-project.sh <项目名或路径> [init.py 参数...]
 ```
 
-项目名会优先解析为 `~/Codex/<项目名>`，也支持当前目录下的项目或显式路径。传入 `--shared`、`--workflows`、`--mode` 等显式模式时，脚本会把参数原样交给 `init.py`（默认的 `--parallel-verify --staging dev_ci` 不再自动追加）。项目需具备 `package.json`、唯一锁文件、`.env.github.example`，以及 `.github/config-sync.json` 或 `ci:deploy` 脚本。已有工作流文件时生成器会拒绝覆盖，需先在临时副本比较合并。
+项目名会优先解析为 `~/Codex/<项目名>`，也支持当前目录下的项目或显式路径。传入 `--shared`、`--workflows`、`--mode` 等显式模式时，脚本会把参数原样交给 `init.py`（默认的 `--parallel-verify --staging dev_ci` 不再自动追加）。项目需具备 `package.json`、唯一锁文件、`.env.github.example`，以及 `.github/config-sync.json` 或 `ci:deploy` 脚本。托管文件有差异时先运行 `init.py --upgrade` 预览，确认后再加 `--apply`；不要直接覆盖或手工合并。
+
+提交并合并分支可使用：
+
+```sh
+github-ci-commit picplay-app "ci: update workflow"
+```
+
+它会执行 `git add -A`、正常触发 pre-commit review、提交当前分支、合并到 `dev_ci`/`main` 并逐个推送；不会使用 `--no-verify`。等价脚本调用为 `bash ~/Codex/github-ci/skills/github-ci/scripts/commit-merge.sh <项目名或路径> "<提交信息>"`。
 
 ## 可复用 Node 验证
 
