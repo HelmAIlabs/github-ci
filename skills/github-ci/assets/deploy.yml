@@ -9,8 +9,8 @@ jobs:
     if: github.event_name == 'push'
     uses: ./.github/workflows/verify.yml
   config:
-    needs: verify
     uses: ./.github/workflows/config.yml
+@CONFIG_SECRETS@
   deploy:
     needs: [verify, config]
     if: >-

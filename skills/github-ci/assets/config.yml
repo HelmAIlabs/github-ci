@@ -2,7 +2,7 @@ name: Config
 on:
   workflow_dispatch:
   workflow_call:
-permissions:
+@CALL_SECRETS@permissions:
   contents: read
 jobs:
   config:

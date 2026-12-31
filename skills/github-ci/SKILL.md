@@ -40,6 +40,8 @@ description: 初始化、检查或升级 GitHub Actions；支持共享单 ci.yml
 
 使用 python3 "$S/scripts/init.py" --workflows --require APP_ORIGIN --require CLOUDFLARE_API_TOKEN 预览。根据项目替换并重复 --require。需要测试环境自动发布时指定 --staging develop 或实际分支名。仅已授权生产自动发布时加 --auto-prod。默认 Node 24，可用 --node 指定。主分支为 main。检查完成后按请求加 --apply 写入。无公共仓库或跨仓库运行依赖。
 
+需要让项目名成为唯一参数时，可用 `bash "$S/scripts/init-project.sh" <项目名或路径>`：自动定位 `~/Codex/<项目名>` 或当前目录，默认按 `--workflows --parallel-verify --staging dev_ci` 预览，确认后写入；可用 `--yes` 跳过交互确认，也可在项目名后追加 `init.py` 参数覆盖默认值。
+
 npm、pnpm、yarn 需唯一锁文件，后两者还需精确 packageManager。先核实构建、检查顺序及所需公开配置。以 `.env.github.example` 的独立分组 `# [variables]` 和 `# [secrets]` 声明字段，不含真实值。新项目优先在 `.github/config-sync.json` 声明 deploy target；旧项目可继续实现 package.json 的 `ci:deploy`。只向部署步骤传递 schema 字段。若存在多种流程，先在临时副本生成并比较，避免并行重复部署。生成器不会覆盖不同文件。Verify 只做离线检查。实际环境访问需在授权仓库验证。
 
 ## 配置驱动部署
@@ -84,6 +86,10 @@ npm、pnpm、yarn 需唯一锁文件，后两者还需精确 packageManager。�
 3. 两者都不存在时，才组合存在的 `lint`、`locale:check`、`typecheck`、`test`，最后运行 `build:ci` 或 `build`。
 
 若约定 `check` 并不覆盖完整验证，项目应显式提供 `ci:verify`，不要依赖生成器猜测脚本内部依赖。
+
+- 用 `--verify-script <name>` 可显式指定完整验证脚本，适合 `check` 混入本地 E2E/Playwright 或需要指定专用入口的项目。
+- `--parallel-verify`（仅 `--workflows`）不采用 `ci:verify`/`check`，而是按存在的原子脚本拆成并行 `checks`（lint、locale:check、typecheck）、`unit`（test）和 `build`（build:ci/build）job。它缩短墙钟时间，但会增加 runner 用量，按仓库套餐取舍。
+- 独立工作流的 Config reusable workflow 会自动声明并接收 `required` secrets；Config 与环境检查可和 Verify 并行启动。
 
 ## 网站与 SEO Onsite
 

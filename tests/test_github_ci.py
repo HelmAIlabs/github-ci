@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 INIT = ROOT / "skills/github-ci/scripts/init.py"
+INIT_PROJECT = ROOT / "skills/github-ci/scripts/init-project.sh"
 DEPLOY = ROOT / "skills/github-ci/assets/deploy.py"
 deploy_spec = importlib.util.spec_from_file_location("github_ci_deploy", DEPLOY)
 deploy = importlib.util.module_from_spec(deploy_spec)
@@ -384,7 +385,21 @@ class Generator(unittest.TestCase):
             )
             folder = self.root / ".github/workflows"
             deploy = (folder / "deploy.yml").read_text()
+            config = (folder / "config.yml").read_text()
             self.assertIn(manager + " run ci:deploy", deploy)
+            self.assertIn(
+                "  workflow_call:\n    secrets:\n"
+                "      TOKEN: { required: false }\n",
+                config,
+            )
+            self.assertIn(
+                "    secrets:\n      TOKEN: ${{ secrets.TOKEN }}",
+                deploy,
+            )
+            self.assertIn(
+                "  config:\n    uses: ./.github/workflows/config.yml",
+                deploy,
+            )
             self.assertEqual("  push:" in deploy, bool(options))
             self.assertNotIn(
                 "secrets.", (folder / "verify.yml").read_text()
@@ -473,6 +488,15 @@ class Generator(unittest.TestCase):
             self.root / ".github/workflows/config.yml"
         ).read_text()
         self.assertIn("for key in APP_SECRET; do", config)
+        self.assertIn(
+            "  workflow_call:\n    secrets:\n"
+            "      APP_SECRET: { required: false }\n",
+            config,
+        )
+        self.assertIn(
+            "    secrets:\n      APP_SECRET: ${{ secrets.APP_SECRET }}",
+            workflow,
+        )
         self.assertNotRegex(
             config, r"for key in [^;]*EXCLUDED_REQUIRED"
         )
@@ -590,6 +614,127 @@ class Generator(unittest.TestCase):
                 for script in forbidden:
                     self.assertNotIn("- run: npm run " + script, verify)
                 shutil.rmtree(folder)
+
+    def test_parallel_verify_uses_atomic_scripts(self):
+        (self.root / "pnpm-lock.yaml").touch()
+        (self.root / "package.json").write_text(
+            json.dumps(
+                {
+                    "scripts": {
+                        "check": "lint && test && e2e",
+                        "lint": "lint",
+                        "locale:check": "locale",
+                        "typecheck": "types",
+                        "test": "test",
+                        "build:ci": "build",
+                        "ci:deploy": "deploy",
+                    },
+                    "packageManager": "pnpm@10.30.3",
+                }
+            )
+        )
+        (self.root / ".env.github.example").write_text(
+            "# [secrets]\nTOKEN=\n"
+        )
+        self.generate(
+            "--workflows",
+            "--parallel-verify",
+            "--require",
+            "TOKEN",
+            "--apply",
+        )
+        verify = (self.root / ".github/workflows/verify.yml").read_text()
+        self.assertIn("  checks:\n", verify)
+        self.assertIn("  unit:\n", verify)
+        self.assertIn("  build:\n", verify)
+        self.assertEqual(
+            verify.count("pnpm install --frozen-lockfile"),
+            3,
+        )
+        for script in ("lint", "locale:check", "typecheck", "test", "build:ci"):
+            self.assertIn("- run: pnpm run " + script, verify)
+        self.assertNotIn("pnpm run check", verify)
+        if shutil.which("actionlint"):
+            self.command(
+                "actionlint",
+                *(self.root / ".github/workflows").glob("*.yml"),
+            )
+
+    def test_verify_script_override(self):
+        (self.root / "pnpm-lock.yaml").touch()
+        (self.root / "package.json").write_text(
+            json.dumps(
+                {
+                    "scripts": {
+                        "check": "lint && test && e2e",
+                        "lint": "lint",
+                        "build": "build",
+                        "ci:deploy": "deploy",
+                    },
+                    "packageManager": "pnpm@10.30.3",
+                }
+            )
+        )
+        (self.root / ".env.github.example").write_text(
+            "# [secrets]\nTOKEN=\n"
+        )
+        self.generate(
+            "--workflows",
+            "--verify-script",
+            "lint",
+            "--require",
+            "TOKEN",
+            "--apply",
+        )
+        verify = (self.root / ".github/workflows/verify.yml").read_text()
+        self.assertIn("- run: pnpm run lint", verify)
+        self.assertNotIn("pnpm run check", verify)
+        self.assertNotIn("  checks:\n", verify)
+
+    def test_init_project_wrapper_accepts_explicit_mode(self):
+        (self.root / "pnpm-lock.yaml").touch()
+        (self.root / "package.json").write_text(
+            json.dumps(
+                {
+                    "scripts": {
+                        "build": "build",
+                        "ci:deploy": "deploy",
+                    },
+                    "packageManager": "pnpm@10.30.3",
+                }
+            )
+        )
+        (self.root / ".env.github.example").write_text(
+            "# [secrets]\nTOKEN=\n"
+        )
+        preview = self.command(
+            "bash",
+            str(INIT_PROJECT),
+            str(self.root),
+            "--workflows",
+            "--require",
+            "TOKEN",
+        )
+        self.assertIn("new .github/workflows/verify.yml", preview)
+        self.assertFalse((self.root / ".github").exists())
+        self.command(
+            "bash",
+            str(INIT_PROJECT),
+            "--yes",
+            str(self.root),
+            "--workflows",
+            "--require",
+            "TOKEN",
+        )
+        self.assertTrue(
+            (self.root / ".github/workflows/verify.yml").is_file()
+        )
+        self.assertTrue(
+            (self.root / ".github/workflows/config.yml").is_file()
+        )
+        self.assertTrue(
+            (self.root / ".github/workflows/deploy.yml").is_file()
+        )
 
     def test_manifest_requires_mode_confirmation(self):
         manifest = (

@@ -94,6 +94,15 @@ parser.add_argument(
     action="store_true",
     help="Allow production deployment from a push (requires explicit authorization)",
 )
+parser.add_argument(
+    "--verify-script",
+    help="Explicit package script for Verify (overrides script inference)",
+)
+parser.add_argument(
+    "--parallel-verify",
+    action="store_true",
+    help="Split atomic Verify scripts into parallel checks, unit and build jobs",
+)
 parser.add_argument("--node", type=int, default=24, help="Node.js version (default: 24)")
 parser.add_argument(
     "--require",
@@ -325,6 +334,25 @@ def workflows():
         if not args.deploy:
             files[target] = caller + "\n"
             return
+    elif args.parallel_verify:
+        checks = [
+            key
+            for key in ("lint", "locale:check", "typecheck")
+            if key in scripts
+        ]
+        unit_checks = ["test"] if "test" in scripts else []
+        build = "build:ci" if "build:ci" in scripts else "build"
+        require(build in scripts, "Provide build:ci or build")
+        require(
+            bool(checks or unit_checks),
+            "Provide atomic lint, locale:check, typecheck or test scripts",
+        )
+    elif args.verify_script:
+        require(
+            args.verify_script in scripts,
+            f"Unknown verify script: {args.verify_script}",
+        )
+        checks = [args.verify_script]
     elif "ci:verify" in scripts:
         checks = ["ci:verify"]
     elif "check" in scripts:
@@ -359,7 +387,54 @@ def workflows():
     if args.staging:
         pushes.append(args.staging)
         guard += " || github.ref == 'refs/heads/"+args.staging+"'"
+    required_secrets = [
+        key
+        for key in fields
+        if fields[key] == "secrets" and key in required
+    ]
+    config_secret_declaration = ""
+    config_secret_mapping = ""
+    if required_secrets:
+        config_secret_declaration = (
+            "    secrets:\n"
+            + "\n".join(
+                "      " + key + ": { required: false }"
+                for key in required_secrets
+            )
+            + "\n"
+        )
+        config_secret_mapping = (
+            "    secrets:\n"
+            + "\n".join(
+                "      " + key + ": ${{ secrets." + key + " }}"
+                for key in required_secrets
+            )
+            + "\n"
+        )
+    parallel_jobs = ""
+    if args.parallel_verify:
+        parallel_groups = []
+        if checks:
+            parallel_groups.append(("checks", checks))
+        if unit_checks:
+            parallel_groups.append(("unit", unit_checks))
+        parallel_groups.append(("build", [build]))
+        job_blocks = []
+        for name, steps in parallel_groups:
+            lines = [
+                "  " + name + ":",
+                "    runs-on: ubuntu-latest",
+                "    timeout-minutes: 20",
+                "    steps:",
+                "@SETUP@",
+            ]
+            lines.extend(
+                "      - run: " + pm + " run " + script for script in steps
+            )
+            job_blocks.append("\n".join(lines))
+        parallel_jobs = "\n\n".join(job_blocks)
     replacements = {
+        "JOBS": parallel_jobs,
         "SETUP":SETUP,
         "NODE":str(args.node),
         "INSTALL":"\n".join("      - run: "+cmd for cmd in install),
@@ -374,6 +449,8 @@ def workflows():
             if manifest_deploy
             else pm + " run ci:deploy"
         ),
+        "CALL_SECRETS": config_secret_declaration,
+        "CONFIG_SECRETS": config_secret_mapping,
     }
     if args.shared:
         # The caller owns the environment and explicit credential mapping.
@@ -389,7 +466,12 @@ def workflows():
         files[target] = result + "\n"
         return
     for name in ("verify.yml","config.yml","deploy.yml"):
-        result=template(name)
+        source_name = (
+            "verify-parallel.yml"
+            if name == "verify.yml" and args.parallel_verify
+            else name
+        )
+        result=template(source_name)
         for key,value in replacements.items():
             result=result.replace("@"+key+"@",value)
         files[".github/workflows/"+name]=result+"\n"
@@ -397,6 +479,18 @@ def workflows():
 
 require(not args.deploy or args.shared, "--deploy requires --shared")
 require(not args.auto_prod or args.workflows or args.deploy, "--auto-prod requires deployment")
+require(
+    not args.parallel_verify or args.workflows,
+    "--parallel-verify requires --workflows",
+)
+require(
+    not args.verify_script or args.workflows,
+    "--verify-script requires --workflows",
+)
+require(
+    not (args.verify_script and args.parallel_verify),
+    "--verify-script and --parallel-verify are mutually exclusive",
+)
 require(
     args.workflows or args.shared or args.changelog or args.env_sync,
     "Select an explicit mode: --shared (one ci.yml) or --workflows "

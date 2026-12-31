@@ -22,6 +22,35 @@ python3 ~/Codex/github-ci/skills/github-ci/scripts/init.py --shared --deploy --s
 python3 ~/Codex/github-ci/skills/github-ci/scripts/init.py --shared --deploy --staging develop
 ```
 
+### 独立三工作流与一键入口
+
+需要独立 `Verify`、`Config`、`Deploy` 工作流或快速验证时，可用项目原子脚本生成并行 Verify（会增加 runner 用量）：
+
+```sh
+python3 ~/Codex/github-ci/skills/github-ci/scripts/init.py \
+  --workflows --staging dev_ci --parallel-verify --require BETTER_AUTH_SECRET
+```
+
+- `--parallel-verify`：忽略 `ci:verify`/`check`，按原子脚本拆成并行 `checks`（lint、locale:check、typecheck）、`unit`（test）、`build`（build:ci/build）job。
+- `--verify-script ci:verify`：显式指定完整验证脚本，适合 `check` 混入本地 E2E/Playwright 的项目；也可先提供 `ci:verify`。
+- 独立工作流的 Config 会自动声明并接收 required secrets，Config 环境检查可与 Verify 并行启动。
+- 项目存在 `.github/config-sync.json` 时，会同时复制 `.github/github-ci/deploy.py` 和 `.github/github-ci/config_contract.py`，使用 manifest 驱动发布。
+
+也可使用快捷命令 `github-ci-init`（已安装到 `~/.local/bin`，软链到 `scripts/init-project.sh`），只传项目名即可使用默认并行方案：
+
+```sh
+github-ci-init picplay-app          # 预览，确认后写入
+github-ci-init --yes picplay-app    # 非交互写入
+```
+
+等价的脚本路径调用为：
+
+```sh
+bash ~/Codex/github-ci/skills/github-ci/scripts/init-project.sh [--yes] <项目名或路径> [init.py 参数...]
+```
+
+项目名会优先解析为 `~/Codex/<项目名>`，也支持当前目录下的项目或显式路径。传入 `--shared`、`--workflows`、`--mode` 等显式模式时，脚本会把参数原样交给 `init.py`（默认的 `--parallel-verify --staging dev_ci` 不再自动追加）。项目需具备 `package.json`、唯一锁文件、`.env.github.example`，以及 `.github/config-sync.json` 或 `ci:deploy` 脚本。已有工作流文件时生成器会拒绝覆盖，需先在临时副本比较合并。
+
 ## 可复用 Node 验证
 
 Call this workflow from a project with one npm, pnpm or Yarn lockfile and a
