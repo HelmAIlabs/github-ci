@@ -56,7 +56,7 @@ description: 初始化、检查或升级 GitHub Actions；支持共享单 ci.yml
 
 npm、pnpm、yarn 需唯一锁文件，后两者还需精确 packageManager。先核实构建、检查顺序及所需公开配置。以 `.env.github.example` 的独立分组 `# [variables]` 和 `# [secrets]` 声明字段，不含真实值。新项目优先在 `.github/config-sync.json` 声明 deploy target；旧项目可继续实现 package.json 的 `ci:deploy`。只向部署步骤传递 schema 字段。若存在多种流程，先用 `--upgrade` 预览比较并避免并行重复部署；不带 `--upgrade` 时生成器不会覆盖不同文件。Verify 的 checks/unit/build 只做离线检查。实际环境访问需在授权仓库验证。
 
-- `--code-review` 当前只做本地提交前门禁：生成 `.githooks/pre-commit`、`.githooks/install` 与默认审查器 `.githooks/lib/review.py`。提交前设置 `REVIEW_MODE=staged`：项目 `package.json` 存在 `ci:review` 脚本时优先执行它；否则默认审查器调用本机已登录的 Codex CLI 审查暂存区 diff，返回结构化 findings，并在存在必须修复的 bug 时以非零退出码阻止 commit。安装 hook 运行 `.githooks/install`。后续再按需扩展为 CI review job，当前不转发 review secret、不生成 CI review job。
+- `--code-review` 当前只做本地提交前门禁：生成 `.githooks/pre-commit`、`.githooks/install` 与默认审查器 `.githooks/lib/review.py`。提交前设置 `REVIEW_MODE=staged`：项目 `package.json` 存在 `ci:review` 脚本时优先执行它；否则默认审查器调用本机已登录的 Codex CLI 审查暂存区 diff（默认通过 `REVIEW_EXCLUDE_PATHS` 排除 vendored `.githooks/lib/env-sync`，可用冒号分隔覆盖），返回结构化 findings，把报告写入 `docs/reviews/code-review-<timestamp>.md`（可用 `CODE_REVIEW_REPORT_DIR` 覆盖目录），并在存在必须修复的 bug 时以非零退出码阻止 commit。安装 hook 运行 `.githooks/install`。后续再按需扩展为 CI review job，当前不转发 review secret、不生成 CI review job。
 
 ## 配置驱动部署
 

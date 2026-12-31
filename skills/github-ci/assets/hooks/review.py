@@ -9,10 +9,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+from datetime import datetime
 from pathlib import Path
 
 MAX_DIFF_CHARS = 160_000
 BLOCKING_SEVERITIES = {"critical", "high", "medium"}
+DEFAULT_EXCLUDED_PATHS = ".githooks/lib/env-sync"
 SCHEMA = {
     "type": "object",
     "properties": {
@@ -56,7 +59,26 @@ def git(*args: str, cwd: Path) -> str:
 
 
 def staged_diff(root: Path) -> str:
-    return git("diff", "--cached", "--no-ext-diff", "--unified=80", cwd=root)
+    excluded = [
+        item.strip().strip("/")
+        for item in os.environ.get(
+            "REVIEW_EXCLUDE_PATHS", DEFAULT_EXCLUDED_PATHS
+        ).split(":")
+        if item.strip().strip("/")
+    ]
+    pathspecs = ["."]
+    pathspecs.extend(
+        f":(exclude,glob){item}/**" for item in excluded
+    )
+    return git(
+        "diff",
+        "--cached",
+        "--no-ext-diff",
+        "--unified=80",
+        "--",
+        *pathspecs,
+        cwd=root,
+    )
 
 
 def build_prompt(diff: str) -> str:
@@ -88,6 +110,31 @@ def safe_text(value: object) -> str:
     )
 
 
+def validate_result(result: object) -> dict:
+    if not isinstance(result, dict):
+        raise ValueError("result is not an object")
+    if result.get("verdict") not in ("pass", "fail"):
+        raise ValueError("invalid verdict")
+    if not isinstance(result.get("summary"), str):
+        raise ValueError("invalid summary")
+    findings = result.get("findings")
+    if not isinstance(findings, list):
+        raise ValueError("findings is not a list")
+    for item in findings:
+        if not isinstance(item, dict):
+            raise ValueError("finding is not an object")
+        if set(item) != {"severity", "file", "title", "detail"}:
+            raise ValueError("invalid finding keys")
+        if item.get("severity") not in ("low", "medium", "high", "critical"):
+            raise ValueError("invalid finding severity")
+        if not all(
+            isinstance(item.get(key), str)
+            for key in ("file", "title", "detail")
+        ):
+            raise ValueError("invalid finding fields")
+    return result
+
+
 def print_result(result: dict) -> None:
     summary = safe_text(result.get("summary", "")).strip()
     if summary:
@@ -104,7 +151,134 @@ def print_result(result: dict) -> None:
             print(f"  {detail}")
 
 
+def write_report(
+    root: Path,
+    started: float,
+    result: dict | None = None,
+    error: str | None = None,
+) -> Path | None:
+    configured = os.environ.get("CODE_REVIEW_REPORT_DIR")
+    if configured:
+        directory = Path(configured)
+        if not directory.is_absolute():
+            directory = root / directory
+    else:
+        directory = root / "docs/reviews"
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        now = datetime.now().astimezone()
+        stamp = now.strftime("%Y%m%d-%H%M%S")
+        path = directory / f"code-review-{stamp}.md"
+        suffix = 2
+        while path.exists():
+            path = directory / f"code-review-{stamp}-{suffix}.md"
+            suffix += 1
+        files = [
+            line
+            for line in git("diff", "--cached", "--name-only", cwd=root).splitlines()
+            if line.strip()
+        ]
+        try:
+            head = git("rev-parse", "HEAD", cwd=root).strip()
+        except RuntimeError:
+            head = "unborn"
+        try:
+            branch = git("branch", "--show-current", cwd=root).strip() or "detached"
+        except RuntimeError:
+            branch = "unknown"
+        try:
+            output_path = path.relative_to(root).as_posix()
+        except ValueError:
+            output_path = path.as_posix()
+        duration = time.monotonic() - started
+        lines = [
+            "# Code Review",
+            "",
+            "## Scope",
+            "",
+            "- Mode: pre-commit",
+            f"- Branch: `{safe_text(branch)}`",
+            f"- Head: `{safe_text(head or 'unborn')}`",
+            "- Base: staged changes",
+            f"- Output file: `{safe_text(output_path)}`",
+            "- Included scope: " + (", ".join(f"`{safe_text(name)}`" for name in files) or "无"),
+            "- Excluded scope: `REVIEW_EXCLUDE_PATHS`（默认 `.githooks/lib/env-sync`）",
+            "",
+            "## Findings",
+            "",
+        ]
+        if result is not None:
+            findings = result.get("findings", [])
+            if not findings:
+                lines.append("未发现实质性问题。")
+            severity_names = {
+                "low": "低",
+                "medium": "中",
+                "high": "高",
+                "critical": "严重",
+            }
+            for index, finding in enumerate(findings, 1):
+                severity = safe_text(finding.get("severity", ""))
+                severity_cn = severity_names.get(severity.lower(), severity)
+                title = safe_text(finding.get("title", "")).replace("\n", " ").strip()
+                lines.append(
+                    f"### {index}-未修复-{severity_cn}-{title}"
+                )
+                lines.extend(
+                    [
+                        f"- **入口/函数**: pre-commit → `ci:review`",
+                        f"- **文件(行号)**: `{safe_text(finding.get('file', '?'))}`",
+                        f"- **直接证据**: {safe_text(finding.get('detail', '')).strip()}",
+                        f"- **严重程度**: {severity_cn}",
+                        "",
+                    ]
+                )
+        else:
+            lines.append(f"审查未完成：{safe_text(error or 'Review failed.')}")
+        summary = (
+            safe_text(result.get("summary", "")).strip()
+            if result is not None
+            else ""
+        )
+        lines.extend(
+            [
+                "",
+                "## Open Questions",
+                "",
+                "- 无。",
+                "",
+                "## Residual Risk",
+                "",
+                f"- 本次为 pre-commit 自动审查（verdict={result.get('verdict') if result else 'error'}，"
+                f"耗时 {duration:.2f}s），仅覆盖暂存 diff。",
+                f"- 审查摘要：{summary or '无'}",
+                "",
+            ]
+        )
+        path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+        return path
+    except OSError as write_error:
+        print(
+            f"Code review report could not be written: {write_error}",
+            file=sys.stderr,
+        )
+        return None
+
+
+def finish_with_error(
+    root: Path,
+    started: float,
+    message: str,
+) -> int:
+    print(message, file=sys.stderr)
+    report = write_report(root, started, error=message)
+    if report:
+        print(f"Review report: {report}", file=sys.stderr)
+    return 1
+
+
 def main() -> int:
+    started = time.monotonic()
     root = Path(
         subprocess.check_output(
             ["git", "rev-parse", "--show-toplevel"], text=True
@@ -113,66 +287,89 @@ def main() -> int:
     os.chdir(root)
     diff = staged_diff(root)
     if not diff.strip():
-        print("Code review skipped: no staged changes.")
+        print("Code review skipped: no reviewable staged changes.")
         return 0
     if len(diff) > MAX_DIFF_CHARS:
-        print(
+        return finish_with_error(
+            root,
+            started,
             f"Code review blocked: staged diff is {len(diff)} chars "
             f"(limit {MAX_DIFF_CHARS}). Split the commit before retrying.",
-            file=sys.stderr,
         )
-        return 1
     codex = shutil.which("codex")
     if not codex:
-        print(
+        return finish_with_error(
+            root,
+            started,
             "Code review blocked: codex CLI not found. Install/login Codex "
             "or configure a project ci:review script.",
-            file=sys.stderr,
         )
-        return 1
 
     with tempfile.TemporaryDirectory(prefix="codex-review-") as directory:
         tmp = Path(directory)
         schema_file = tmp / "schema.json"
         output_file = tmp / "result.json"
         schema_file.write_text(json.dumps(SCHEMA), encoding="utf-8")
-        process = subprocess.run(
-            [
-                codex,
-                "exec",
-                "--ephemeral",
-                "--sandbox",
-                "read-only",
-                "--color",
-                "never",
-                "--skip-git-repo-check",
-                "--output-schema",
-                str(schema_file),
-                "-o",
-                str(output_file),
-                "-",
-            ],
-            input=build_prompt(diff),
-            text=True,
-            capture_output=True,
-            cwd=tmp,
-            check=False,
-        )
+        print("Running Codex code review...", flush=True)
+        try:
+            process = subprocess.run(
+                [
+                    codex,
+                    "exec",
+                    "--ephemeral",
+                    "--sandbox",
+                    "read-only",
+                    "--effort",
+                    "low",
+                    "--verbosity",
+                    "low",
+                    "--reasoning-summary",
+                    "none",
+                    "--color",
+                    "never",
+                    "--skip-git-repo-check",
+                    "--output-schema",
+                    str(schema_file),
+                    "-o",
+                    str(output_file),
+                    "-",
+                ],
+                input=build_prompt(diff),
+                text=True,
+                capture_output=True,
+                cwd=tmp,
+                check=False,
+                timeout=180,
+            )
+        except subprocess.TimeoutExpired:
+            return finish_with_error(
+                root,
+                started,
+                "Code review blocked: codex exec timed out after 180s.",
+            )
         if process.returncode != 0:
             detail = safe_text(process.stderr or process.stdout or "").strip()
             if detail:
                 print(detail[-2000:], file=sys.stderr)
-            print("Code review blocked: codex exec failed.", file=sys.stderr)
-            return 1
+            return finish_with_error(
+                root,
+                started,
+                "Code review blocked: codex exec failed.",
+            )
         try:
-            result = json.loads(output_file.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as error:
-            print(f"Code review blocked: invalid review JSON: {error}", file=sys.stderr)
-            return 1
-    if not isinstance(result, dict):
-        print("Code review blocked: review result is not an object.", file=sys.stderr)
-        return 1
+            result = validate_result(
+                json.loads(output_file.read_text(encoding="utf-8"))
+            )
+        except (OSError, json.JSONDecodeError, ValueError) as error:
+            return finish_with_error(
+                root,
+                started,
+                f"Code review blocked: invalid review JSON: {error}",
+            )
     print_result(result)
+    report = write_report(root, started, result=result)
+    if report:
+        print(f"Review report: {report}")
     findings = result.get("findings", [])
     blocking = result.get("verdict") != "pass" or any(
         isinstance(item, dict)

@@ -33,7 +33,7 @@ python3 ~/Codex/github-ci/skills/github-ci/scripts/init.py \
 
 - `--parallel-verify`：忽略 `ci:verify`/`check`，按原子脚本拆成并行 `checks`（lint、locale:check、typecheck）、`unit`（test）、`build`（build:ci/build）job。
 - `--verify-script ci:verify`：显式指定完整验证脚本，适合 `check` 混入本地 E2E/Playwright 的项目；也可先提供 `ci:verify`。
-- `--code-review`：生成 `.githooks/pre-commit`、`.githooks/install` 与默认审查器 `.githooks/lib/review.py`。提交前设置 `REVIEW_MODE=staged`：项目有 `ci:review` 时优先使用，否则默认审查器调用已登录的 Codex CLI 审查暂存区 diff，发现 medium/high/critical 问题或 `verdict=fail` 时阻止 commit。当前只做本地提交前门禁，不生成 CI review job；安装 hook 运行 `.githooks/install`。
+- `--code-review`：生成 `.githooks/pre-commit`、`.githooks/install` 与默认审查器 `.githooks/lib/review.py`。提交前设置 `REVIEW_MODE=staged`：项目有 `ci:review` 时优先使用，否则默认审查器调用已登录的 Codex CLI 审查暂存区 diff，报告写入 `docs/reviews/code-review-<timestamp>.md`，发现 medium/high/critical 问题或 `verdict=fail` 时阻止 commit。当前只做本地提交前门禁，不生成 CI review job；安装 hook 运行 `.githooks/install`。
 - 独立工作流的 Config 会自动声明并接收 required secrets，Config 环境检查可与 Verify 并行启动。
 - 项目存在 `.github/config-sync.json` 时，会同时复制 `.github/github-ci/deploy.py` 和 `.github/github-ci/config_contract.py`，使用 manifest 驱动发布。
 

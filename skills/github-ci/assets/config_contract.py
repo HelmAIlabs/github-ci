@@ -131,7 +131,7 @@ def validate_rules(rules, allowed_keys, plan, environment):
             for key in matched:
                 check(key in plan, "Missing required " + key)
         candidates = [
-            (key, plan[key][1].strip()) for key in matched if key in plan
+            (key, plan[key][1]) for key in matched if key in plan
         ]
         if kind == "required":
             continue
