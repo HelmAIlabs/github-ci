@@ -49,27 +49,37 @@ def git(*args: str, cwd: Path) -> str:
         ["git", *args],
         cwd=cwd,
         capture_output=True,
-        text=True,
         check=False,
     )
+    stdout = result.stdout.decode("utf-8", errors="replace")
     if result.returncode != 0:
-        message = result.stderr.strip() or result.stdout.strip()
+        message = (
+            result.stderr.decode("utf-8", errors="replace").strip()
+            or stdout.strip()
+        )
         raise RuntimeError(message or "git command failed")
-    return result.stdout
+    return stdout
 
 
-def staged_diff(root: Path) -> str:
-    excluded = [
+def excluded_paths() -> list[str]:
+    return [
         item.strip().strip("/")
         for item in os.environ.get(
             "REVIEW_EXCLUDE_PATHS", DEFAULT_EXCLUDED_PATHS
         ).split(":")
         if item.strip().strip("/")
     ]
+
+
+def review_pathspecs(excluded: list[str]) -> list[str]:
     pathspecs = ["."]
     pathspecs.extend(
         f":(exclude,glob){item}/**" for item in excluded
     )
+    return pathspecs
+
+
+def staged_diff(root: Path, pathspecs: list[str]) -> str:
     return git(
         "diff",
         "--cached",
@@ -154,6 +164,9 @@ def print_result(result: dict) -> None:
 def write_report(
     root: Path,
     started: float,
+    included_files: list[str],
+    excluded: list[str],
+    excluded_files: list[str],
     result: dict | None = None,
     error: str | None = None,
 ) -> Path | None:
@@ -173,11 +186,6 @@ def write_report(
         while path.exists():
             path = directory / f"code-review-{stamp}-{suffix}.md"
             suffix += 1
-        files = [
-            line
-            for line in git("diff", "--cached", "--name-only", cwd=root).splitlines()
-            if line.strip()
-        ]
         try:
             head = git("rev-parse", "HEAD", cwd=root).strip()
         except RuntimeError:
@@ -201,8 +209,21 @@ def write_report(
             f"- Head: `{safe_text(head or 'unborn')}`",
             "- Base: staged changes",
             f"- Output file: `{safe_text(output_path)}`",
-            "- Included scope: " + (", ".join(f"`{safe_text(name)}`" for name in files) or "无"),
-            "- Excluded scope: `REVIEW_EXCLUDE_PATHS`（默认 `.githooks/lib/env-sync`）",
+            "- Included scope: "
+            + (
+                ", ".join(f"`{safe_text(name)}`" for name in included_files)
+                or "无"
+            ),
+            "- Excluded scope: "
+            + (
+                ", ".join(f"`{safe_text(item)}/**`" for item in excluded)
+                or "无"
+            ),
+            "- Unreviewed staged files: "
+            + (
+                ", ".join(f"`{safe_text(name)}`" for name in excluded_files)
+                or "无"
+            ),
             "",
             "## Findings",
             "",
@@ -269,9 +290,19 @@ def finish_with_error(
     root: Path,
     started: float,
     message: str,
+    included_files: list[str],
+    excluded: list[str],
+    excluded_files: list[str],
 ) -> int:
     print(message, file=sys.stderr)
-    report = write_report(root, started, error=message)
+    report = write_report(
+        root,
+        started,
+        included_files,
+        excluded,
+        excluded_files,
+        error=message,
+    )
     if report:
         print(f"Review report: {report}", file=sys.stderr)
     return 1
@@ -280,21 +311,60 @@ def finish_with_error(
 def main() -> int:
     started = time.monotonic()
     root = Path(
-        subprocess.check_output(
-            ["git", "rev-parse", "--show-toplevel"], text=True
+        os.fsdecode(
+            subprocess.check_output(
+                ["git", "rev-parse", "--show-toplevel"]
+            )
         ).strip()
     )
     os.chdir(root)
-    diff = staged_diff(root)
+    excluded = excluded_paths()
+    pathspecs = review_pathspecs(excluded)
+    tree_before = git("write-tree", cwd=root).strip()
+    included_files = [
+        line
+        for line in git(
+            "diff",
+            "--cached",
+            "--name-only",
+            "--",
+            *pathspecs,
+            cwd=root,
+        ).splitlines()
+        if line.strip()
+    ]
+    all_files = [
+        line
+        for line in git(
+            "diff", "--cached", "--name-only", cwd=root
+        ).splitlines()
+        if line.strip()
+    ]
+    excluded_files = [
+        name for name in all_files if name not in included_files
+    ]
+    diff = staged_diff(root, pathspecs)
     if not diff.strip():
         print("Code review skipped: no reviewable staged changes.")
         return 0
+    if git("write-tree", cwd=root).strip() != tree_before:
+        return finish_with_error(
+            root,
+            started,
+            "Code review blocked: staged index changed while preparing review.",
+            included_files,
+            excluded,
+            excluded_files,
+        )
     if len(diff) > MAX_DIFF_CHARS:
         return finish_with_error(
             root,
             started,
             f"Code review blocked: staged diff is {len(diff)} chars "
             f"(limit {MAX_DIFF_CHARS}). Split the commit before retrying.",
+            included_files,
+            excluded,
+            excluded_files,
         )
     codex = shutil.which("codex")
     if not codex:
@@ -303,6 +373,9 @@ def main() -> int:
             started,
             "Code review blocked: codex CLI not found. Install/login Codex "
             "or configure a project ci:review script.",
+            included_files,
+            excluded,
+            excluded_files,
         )
 
     with tempfile.TemporaryDirectory(prefix="codex-review-") as directory:
@@ -346,6 +419,9 @@ def main() -> int:
                 root,
                 started,
                 "Code review blocked: codex exec timed out after 180s.",
+                included_files,
+                excluded,
+                excluded_files,
             )
         if process.returncode != 0:
             detail = safe_text(process.stderr or process.stdout or "").strip()
@@ -355,6 +431,9 @@ def main() -> int:
                 root,
                 started,
                 "Code review blocked: codex exec failed.",
+                included_files,
+                excluded,
+                excluded_files,
             )
         try:
             result = validate_result(
@@ -365,9 +444,28 @@ def main() -> int:
                 root,
                 started,
                 f"Code review blocked: invalid review JSON: {error}",
+                included_files,
+                excluded,
+                excluded_files,
             )
+    if git("write-tree", cwd=root).strip() != tree_before:
+        return finish_with_error(
+            root,
+            started,
+            "Code review blocked: staged index changed during review; rerun the review.",
+            included_files,
+            excluded,
+            excluded_files,
+        )
     print_result(result)
-    report = write_report(root, started, result=result)
+    report = write_report(
+        root,
+        started,
+        included_files,
+        excluded,
+        excluded_files,
+        result=result,
+    )
     if report:
         print(f"Review report: {report}")
     findings = result.get("findings", [])
