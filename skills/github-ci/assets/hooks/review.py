@@ -181,11 +181,19 @@ def write_report(
         directory.mkdir(parents=True, exist_ok=True)
         now = datetime.now().astimezone()
         stamp = now.strftime("%Y%m%d-%H%M%S")
-        path = directory / f"code-review-{stamp}.md"
-        suffix = 2
-        while path.exists():
-            path = directory / f"code-review-{stamp}-{suffix}.md"
-            suffix += 1
+        suffix = 1
+        while True:
+            name = (
+                f"code-review-{stamp}.md"
+                if suffix == 1
+                else f"code-review-{stamp}-{suffix}.md"
+            )
+            path = directory / name
+            try:
+                report_handle = path.open("x", encoding="utf-8")
+                break
+            except FileExistsError:
+                suffix += 1
         try:
             head = git("rev-parse", "HEAD", cwd=root).strip()
         except RuntimeError:
@@ -276,7 +284,10 @@ def write_report(
                 "",
             ]
         )
-        path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+        try:
+            report_handle.write("\n".join(lines).rstrip() + "\n")
+        finally:
+            report_handle.close()
         return path
     except OSError as write_error:
         print(
