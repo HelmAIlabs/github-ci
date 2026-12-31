@@ -27,9 +27,10 @@ jobs:
 @SETUP@
       - name: Deploy with project adapter
         env:
+          DEPLOY_ENV: ${{ github.ref == 'refs/heads/main' && 'prod' || 'staging' }}
 @ENV@
         run: |
           for key in @REQUIRED@; do
             [[ -n "${!key}" ]] || { echo "::error::Missing $key"; exit 1; }
           done
-          @PM@ run ci:deploy
+          @DEPLOY@

@@ -1,4 +1,4 @@
 interface:
   display_name: "GitHub CI"
   short_description: "生成共享或独立 GitHub CI 工作流和本地 Git 钩子"
-  default_prompt: "使用 $github-ci 检查当前项目；新项目默认生成共享 ci.yml，仅在明确要求时生成独立 Verify、Config、Deploy 工作流。"
+  default_prompt: "使用 $github-ci 检查当前项目；先确认共享单工作流或独立 Verify、Config、Deploy 三工作流，再按 config-sync manifest 生成通用发布流程。优先用 shell/Python 脚本完成，只返回精简结果。"

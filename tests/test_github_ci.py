@@ -8,18 +8,47 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from contextlib import redirect_stdout
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 INIT = ROOT / "skills/github-ci/scripts/init.py"
-SYNC_SH = ROOT / "skills/github-ci/assets/env-sync/sync.sh"
-spec = importlib.util.spec_from_file_location(
-    "github_ci_env_sync", SYNC_SH.with_name("sync.py")
-)
-sync = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(sync)
+DEPLOY = ROOT / "skills/github-ci/assets/deploy.py"
+deploy_spec = importlib.util.spec_from_file_location("github_ci_deploy", DEPLOY)
+deploy = importlib.util.module_from_spec(deploy_spec)
+deploy_spec.loader.exec_module(deploy)
+
+
+def find_env_sync():
+    override = os.environ.get("GITHUB_ENV_SYNC_SKILL_DIR")
+    if override:
+        candidates = [Path(override)]
+    else:
+        candidates = [
+            ROOT.parent / "github-env-sync",
+            Path.home() / ".agents/skills/github-env-sync",
+            Path.home() / ".codex/skills/github-env-sync",
+        ]
+    for candidate in candidates:
+        if (candidate / "scripts/sync.py").is_file():
+            return candidate
+    return None
+
+
+ENV_SYNC_ROOT = find_env_sync()
+ENV_SYNC_AVAILABLE = ENV_SYNC_ROOT is not None
+if ENV_SYNC_AVAILABLE:
+    SYNC_SH = ENV_SYNC_ROOT / "scripts/sync.sh"
+    spec = importlib.util.spec_from_file_location(
+        "github_ci_env_sync", ENV_SYNC_ROOT / "scripts/sync.py"
+    )
+    sync = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sync)
+else:
+    SYNC_SH = None
+    sync = None
 
 
 class Generator(unittest.TestCase):
@@ -114,6 +143,63 @@ class Generator(unittest.TestCase):
         )
         self.generate("--changelog", success=False)
 
+    def test_mode_selection_and_help(self):
+        help_text = self.generate("--help")
+        self.assertIn("There is no implicit workflow mode", help_text)
+        self.assertIn("--shared", help_text)
+        self.assertIn("--workflows", help_text)
+        self.assertIn("verify.yml", help_text)
+        self.assertIn("config.yml", help_text)
+        self.assertIn("deploy.yml", help_text)
+        self.assertIn('scripts["ci:verify"]', help_text)
+        self.generate(
+            success=False,
+            error="Select an explicit mode: --shared",
+        )
+
+        (self.root / "package-lock.json").touch()
+        (self.root / "package.json").write_text(
+            '{"scripts":{"build":"build"}}'
+        )
+        self.generate("--mode", "shared", "--apply")
+        folder = self.root / ".github/workflows"
+        self.assertEqual([path.name for path in folder.iterdir()], ["ci.yml"])
+
+    def test_env_sync_requires_github_env_sync(self):
+        (self.root / ".env.github.example").write_text(
+            "# [secrets]\nTOKEN=\n"
+        )
+        with patch.dict(
+            os.environ,
+            {
+                "GITHUB_ENV_SYNC_SKILL_DIR": str(
+                    self.root / "missing-github-env-sync"
+                )
+            },
+        ):
+            self.generate(
+                "--env-sync",
+                "--require",
+                "TOKEN",
+                success=False,
+                error="--env-sync requires the github-env-sync Skill",
+            )
+
+    @unittest.skipUnless(
+        ENV_SYNC_AVAILABLE, "github-env-sync Skill is not installed"
+    )
+    def test_manifest_contract_matches_upstream(self):
+        self.assertEqual(
+            (
+                ROOT
+                / "skills/github-ci/assets/config_contract.py"
+            ).read_bytes(),
+            (ENV_SYNC_ROOT / "scripts/config_contract.py").read_bytes(),
+        )
+
+    @unittest.skipUnless(
+        ENV_SYNC_AVAILABLE, "github-env-sync Skill is not installed"
+    )
     def test_mapping(self):
         (self.root / ".env.github.example").write_text(
             "# [secrets]\nTOKEN=\n"
@@ -129,7 +215,7 @@ class Generator(unittest.TestCase):
         runtime = self.root / ".githooks/lib/env-sync"
         self.assertEqual(
             sorted(path.name for path in runtime.iterdir()),
-            ["sync.py", "sync.sh"],
+            ["config_contract.py", "sync.py", "sync.sh"],
         )
         help_text = self.command(
             "bash", ".githooks/lib/env-sync/sync.sh", "--help"
@@ -156,6 +242,56 @@ class Generator(unittest.TestCase):
         path.unlink()
         (runtime / "sync.py").unlink()
         self.command(*hook, stdin=refs, success=False)
+
+    @unittest.skipUnless(
+        ENV_SYNC_AVAILABLE, "github-env-sync Skill is not installed"
+    )
+    def test_mapping_uses_config_manifest(self):
+        (self.root / ".env.github.example").write_text(
+            "# [secrets]\nTOKEN=\n"
+        )
+        (self.root / ".github").mkdir()
+        (self.root / ".github/config-sync.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "source": ".env.github.example",
+                    "targets": {
+                        "github": {
+                            "type": "github-environment",
+                            "environments": {
+                                "staging": ".env.github.staging.local",
+                                "prod": ".env.github.prod.local",
+                            },
+                            "validators": [
+                                {"match": "TOKEN", "type": "required"}
+                            ],
+                        }
+                    },
+                }
+            )
+        )
+        self.generate(
+            "--env-sync",
+            "--staging",
+            "develop",
+            "--apply",
+        )
+        config = json.loads(
+            (self.root / ".github/env-sync.json").read_text()
+        )
+        self.assertEqual(config["manifest"], ".github/config-sync.json")
+        self.assertNotIn("schema", config)
+        self.assertEqual(
+            config["branches"]["develop"]["envFile"],
+            ".env.github.staging.local",
+        )
+        self.assertEqual(
+            config["branches"]["main"]["envFile"],
+            ".env.github.prod.local",
+        )
+        self.assertEqual(config["require"], ["TOKEN"])
+        self.command(".githooks/install")
 
     def test_secret_field_rejected(self):
         (self.root / "package-lock.json").touch()
@@ -258,12 +394,211 @@ class Generator(unittest.TestCase):
             shutil.rmtree(folder)
             (self.root / lock).unlink()
 
-    def test_manifest_uses_shared_default(self):
+    def test_manifest_driven_deploy_workflow(self):
+        (self.root / "package-lock.json").touch()
+        (self.root / "package.json").write_text(
+            json.dumps({"scripts": {"build": "build"}})
+        )
+        (self.root / ".env.github.example").write_text(
+            "# [variables]\n"
+            "PUBLIC_URL=\n"
+            "DEPLOY_REGION=\n"
+            "LOCAL_ONLY=\n"
+            "EXCLUDED_REQUIRED=\n"
+            "# [secrets]\n"
+            "APP_SECRET=\n"
+        )
+        (self.root / ".github").mkdir()
+        manifest = {
+            "version": 1,
+            "source": ".env.github.example",
+            "targets": {
+                "github": {
+                    "type": "github-environment",
+                    "environments": {
+                        "staging": ".env.github.staging.local",
+                        "prod": ".env.github.prod.local",
+                    },
+                },
+                "deploy": {
+                    "type": "cloudflare-worker",
+                    "exclude": ["LOCAL_ONLY", "EXCLUDED_REQUIRED"],
+                    "build": ["PUBLIC_*"],
+                    "runtimeSecrets": ["APP_*"],
+                    "deploy": ["DEPLOY_*"],
+                    "commands": {
+                        "build": ["pnpm", "run", "build"],
+                        "deploy": [
+                            "cf",
+                            "deploy",
+                            "--secrets-file",
+                            "{runtime_secrets_file}",
+                        ],
+                    },
+                },
+            },
+            "validators": [
+                {
+                    "match": "APP_SECRET",
+                    "type": "required",
+                },
+                {
+                    "match": "EXCLUDED_REQUIRED",
+                    "type": "required",
+                },
+            ],
+        }
+        (self.root / ".github/config-sync.json").write_text(
+            json.dumps(manifest)
+        )
+        self.generate("--workflows", "--apply")
+        workflow = (
+            self.root / ".github/workflows/deploy.yml"
+        ).read_text()
+        self.assertIn(
+            "python3 .github/github-ci/deploy.py --manifest "
+            ".github/config-sync.json --target deploy "
+            '--environment "$DEPLOY_ENV" --apply',
+            workflow,
+        )
+        self.assertIn("DEPLOY_ENV:", workflow)
+        self.assertIn("APP_SECRET", workflow)
+        self.assertTrue(
+            (self.root / ".github/github-ci/deploy.py").is_file()
+        )
+        self.assertTrue(
+            (self.root / ".github/github-ci/config_contract.py").is_file()
+        )
+        config = (
+            self.root / ".github/workflows/config.yml"
+        ).read_text()
+        self.assertIn("for key in APP_SECRET; do", config)
+        self.assertNotRegex(
+            config, r"for key in [^;]*EXCLUDED_REQUIRED"
+        )
+
+    def test_manifest_driven_shared_deploy(self):
+        (self.root / "package-lock.json").touch()
+        (self.root / "package.json").write_text(
+            json.dumps({"scripts": {"build": "build"}})
+        )
+        (self.root / ".env.github.example").write_text(
+            "# [variables]\nPUBLIC_URL=\nDEPLOY_REGION=\n"
+        )
+        (self.root / ".github").mkdir()
+        (self.root / ".github/config-sync.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "source": ".env.github.example",
+                    "targets": {
+                        "github": {
+                            "type": "github-environment",
+                            "environments": {},
+                        },
+                        "deploy": {
+                            "type": "command",
+                            "build": ["PUBLIC_*"],
+                            "runtimeSecrets": [],
+                            "deploy": ["DEPLOY_*"],
+                            "commands": {
+                                "deploy": ["tool", "deploy"]
+                            },
+                        },
+                    },
+                }
+            )
+        )
+        self.generate("--shared", "--deploy", "--apply")
+        workflow = (
+            self.root / ".github/workflows/ci.yml"
+        ).read_text()
+        self.assertIn("needs: verify", workflow)
+        self.assertIn(
+            "python3 .github/github-ci/deploy.py", workflow
+        )
+        self.assertTrue(
+            (self.root / ".github/github-ci/deploy.py").is_file()
+        )
+        self.assertTrue(
+            (self.root / ".github/github-ci/config_contract.py").is_file()
+        )
+
+    def test_verify_uses_single_complete_entry(self):
+        (self.root / "package-lock.json").touch()
+        (self.root / ".env.github.example").write_text(
+            "# [secrets]\nTOKEN=\n"
+        )
+        package = self.root / "package.json"
+        folder = self.root / ".github/workflows"
+        cases = [
+            (
+                "ci:verify has highest priority",
+                {
+                    "ci:verify": "verify",
+                    "check": "check",
+                    "lint": "lint",
+                    "locale:check": "locale",
+                    "typecheck": "types",
+                    "test": "test",
+                    "build:ci": "build",
+                    "ci:deploy": "deploy",
+                },
+                ["ci:verify"],
+                ["check", "lint", "locale:check", "typecheck", "test", "build:ci"],
+            ),
+            (
+                "check is a complete verification entry",
+                {
+                    "check": "check",
+                    "lint": "lint",
+                    "locale:check": "locale",
+                    "typecheck": "types",
+                    "test": "test",
+                    "build:ci": "build",
+                    "ci:deploy": "deploy",
+                },
+                ["check"],
+                ["ci:verify", "lint", "locale:check", "typecheck", "test", "build:ci"],
+            ),
+            (
+                "atomic scripts are only a fallback",
+                {
+                    "lint": "lint",
+                    "locale:check": "locale",
+                    "typecheck": "types",
+                    "test": "test",
+                    "build:ci": "build",
+                    "ci:deploy": "deploy",
+                },
+                ["lint", "locale:check", "typecheck", "test", "build:ci"],
+                ["ci:verify", "check"],
+            ),
+        ]
+        for name, scripts, expected, forbidden in cases:
+            with self.subTest(name=name):
+                package.write_text(json.dumps({"scripts": scripts}))
+                self.generate(
+                    "--workflows",
+                    "--require",
+                    "TOKEN",
+                    "--apply",
+                )
+                verify = (folder / "verify.yml").read_text()
+                for script in expected:
+                    self.assertIn("- run: npm run " + script, verify)
+                for script in forbidden:
+                    self.assertNotIn("- run: npm run " + script, verify)
+                shutil.rmtree(folder)
+
+    def test_manifest_requires_mode_confirmation(self):
         manifest = (
             ROOT / "skills/github-ci/agents/openai.yaml"
         ).read_text()
-        self.assertIn("默认生成共享 ci.yml", manifest)
-        self.assertIn("仅在明确要求时", manifest)
+        self.assertIn("先确认", manifest)
+        self.assertIn("共享单工作流", manifest)
+        self.assertIn("独立 Verify", manifest)
+        self.assertNotIn("默认生成共享", manifest)
 
 
 class Github:
@@ -307,6 +642,342 @@ class Github:
         return [json.dumps(result)]
 
 
+class DeployManifestChecks(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        old_cwd = os.getcwd()
+        self.addCleanup(os.chdir, old_cwd)
+        os.chdir(self.root)
+        (self.root / ".github").mkdir()
+        (self.root / ".env.github.example").write_text(
+            "# [variables]\n"
+            "PUBLIC_URL=\n"
+            "DEPLOY_REGION=\n"
+            "LOCAL_ONLY=\n"
+            "# [secrets]\n"
+            "APP_SECRET=\n"
+        )
+        self.manifest = {
+            "version": 1,
+            "source": ".env.github.example",
+            "targets": {
+                "github": {
+                    "type": "github-environment",
+                    "environments": {
+                        "staging": ".env.github.staging.local"
+                    },
+                },
+                "deploy": {
+                    "type": "cloudflare-worker",
+                    "exclude": ["LOCAL_ONLY"],
+                    "build": ["PUBLIC_*"],
+                    "runtimeSecrets": ["APP_*"],
+                    "deploy": ["DEPLOY_*"],
+                    "commands": {
+                        "build": ["tool", "build"],
+                        "deploy": [
+                            "tool",
+                            "deploy",
+                            "--secrets-file",
+                            "{runtime_secrets_file}",
+                        ],
+                    },
+                },
+            },
+            "validators": [
+                {
+                    "match": "APP_SECRET",
+                    "type": "minLength",
+                    "value": 6,
+                }
+            ],
+        }
+        self.write_manifest()
+        self.values = {
+            "PUBLIC_URL": "https://example.test",
+            "DEPLOY_REGION": "us-east",
+            "LOCAL_ONLY": "ignored",
+            "APP_SECRET": "abcdef",
+        }
+
+    def write_manifest(self):
+        (self.root / ".github/config-sync.json").write_text(
+            json.dumps(self.manifest)
+        )
+
+    def execute(self, *options, values=None, environment="staging"):
+        argv = [
+            "deploy.py",
+            "--manifest",
+            ".github/config-sync.json",
+            "--environment",
+            environment,
+            *options,
+        ]
+        with (
+            patch.dict(os.environ, values or self.values),
+            patch.object(sys, "argv", argv),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            deploy.main()
+        return output.getvalue()
+
+    def test_apply_routes_values_to_build_and_runtime_secrets(self):
+        calls = []
+        runtime = {}
+
+        def fake_run(argv, env=None):
+            calls.append((argv, env))
+            if "--secrets-file" in argv:
+                filename = argv[argv.index("--secrets-file") + 1]
+                runtime.update(json.loads(Path(filename).read_text()))
+            return SimpleNamespace(returncode=0)
+
+        with patch.object(deploy.subprocess, "run", side_effect=fake_run):
+            output = self.execute("--apply")
+        self.assertEqual(len(calls), 2)
+        build_env = calls[0][1]
+        deploy_env = calls[1][1]
+        self.assertEqual(build_env["PUBLIC_URL"], "https://example.test")
+        self.assertNotIn("APP_SECRET", build_env)
+        self.assertNotIn("DEPLOY_REGION", build_env)
+        self.assertEqual(deploy_env["DEPLOY_REGION"], "us-east")
+        self.assertNotIn("APP_SECRET", deploy_env)
+        self.assertNotIn("PUBLIC_URL", deploy_env)
+        self.assertEqual(runtime, {"APP_SECRET": "abcdef"})
+        self.assertNotIn("abcdef", output)
+
+    def test_preview_does_not_execute_commands(self):
+        with patch.object(deploy.subprocess, "run") as run:
+            output = self.execute()
+        run.assert_not_called()
+        self.assertIn("Preview only", output)
+
+    def test_validator_blocks_before_commands(self):
+        values = dict(self.values, APP_SECRET="abc")
+        with patch.object(deploy.subprocess, "run") as run:
+            with self.assertRaises(deploy.Invalid) as raised:
+                self.execute("--apply", values=values)
+        run.assert_not_called()
+        self.assertNotIn("abc", str(raised.exception))
+
+    def test_unrouted_field_is_rejected(self):
+        values = dict(self.values, UNROUTED="value")
+        (self.root / ".env.github.example").write_text(
+            (self.root / ".env.github.example").read_text()
+            + "# [variables]\nUNROUTED=\n"
+        )
+        with patch.object(deploy.subprocess, "run") as run:
+            with self.assertRaises(deploy.Invalid):
+                self.execute("--apply", values=values)
+        run.assert_not_called()
+
+    def test_runtime_secrets_require_file_placeholder(self):
+        self.manifest["targets"]["deploy"]["commands"]["deploy"] = [
+            "tool",
+            "deploy",
+        ]
+        self.write_manifest()
+        with self.assertRaises(deploy.Invalid):
+            self.execute("--apply")
+
+    def test_healthcheck_uses_cli_environment(self):
+        self.manifest["targets"]["deploy"]["commands"]["healthcheck"] = {
+            "urlEnv": "PUBLIC_URL",
+            "path": "/health/{environment}",
+            "attempts": 1,
+        }
+        self.write_manifest()
+        values = dict(self.values, DEPLOY_ENV="wrong-environment")
+
+        class Response:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        with (
+            patch.object(
+                deploy.subprocess,
+                "run",
+                return_value=SimpleNamespace(returncode=0),
+            ),
+            patch.object(
+                deploy.urlrequest,
+                "urlopen",
+                return_value=Response(),
+            ) as open_url,
+        ):
+            self.execute(
+                "--apply",
+                values=values,
+                environment="prod",
+            )
+        self.assertEqual(
+            open_url.call_args.args[0],
+            "https://example.test/health/prod",
+        )
+
+
+@unittest.skipUnless(
+    ENV_SYNC_AVAILABLE, "github-env-sync Skill is not installed"
+)
+class CloudflareInitChecks(unittest.TestCase):
+    def setUp(self):
+        self.args = SimpleNamespace(
+            repo="demo/app",
+            env="staging",
+            apply=False,
+            init=True,
+            confirm_init=None,
+            confirm_prod=None,
+        )
+        self.plan = {
+            "CLOUDFLARE_ACCOUNT_ID": ("secrets", "1" * 32),
+            "CLOUDFLARE_API_TOKEN": ("secrets", "dummy"),
+        }
+        self.present = set()
+        self.writes = []
+        self.failure = None
+        self.add_resource_names()
+
+    def add_resource_names(self):
+        for _, key in (
+            ("D1", "CLOUDFLARE_D1_DATABASE_NAME"),
+            ("KV", "CLOUDFLARE_KV_NAMESPACE_NAME"),
+            ("R2", "R2_BUCKET_NAME"),
+        ):
+            self.plan[key] = ("variables", "demo-" + self.args.env)
+
+    def api(self, account, token, path, body=None):
+        resource = next(
+            row
+            for row in (
+                ("D1", "CLOUDFLARE_D1_DATABASE_NAME", "d1/database", "name"),
+                (
+                    "KV",
+                    "CLOUDFLARE_KV_NAMESPACE_NAME",
+                    "storage/kv/namespaces",
+                    "title",
+                ),
+                ("R2", "R2_BUCKET_NAME", "r2/buckets", "name"),
+            )
+            if path.startswith(row[2])
+        )
+        kind, key, _, field = resource
+        result = {
+            field: self.plan[key][1],
+            "uuid": "12345678-1234-1234-1234-123456789abc",
+            "id": "a" * 32,
+        }
+        if self.failure == "id" and not body:
+            result["uuid"] = "12345678-1234-1234-1234-123456789def"
+        if body:
+            self.writes.append(kind)
+            if kind == self.failure:
+                raise TimeoutError
+            self.present.add(kind)
+            return {"result": result}
+        if kind == "R2":
+            return {"result": result} if kind in self.present else None
+        rows = [result] if kind in self.present else []
+        return {
+            "result": rows,
+            "result_info": {"page": 1, "total_count": len(rows)},
+        }
+
+    def execute(self):
+        output = io.StringIO()
+        with (
+            patch.object(
+                sync, "cloudflare_request", side_effect=self.api
+            ),
+            patch.object(sync, "gh", side_effect=Github()) as github,
+            redirect_stdout(output),
+        ):
+            self.github = github
+            sync.synchronize(self.args, self.plan)
+        return output.getvalue()
+
+    def preview(self):
+        self.args.confirm_init = (
+            self.execute().split("Confirmation: ")[1].split()[0]
+        )
+        self.assertEqual(self.writes, [])
+        self.args.apply = True
+
+    def test_skip(self):
+        self.present.add("D1")
+        self.preview()
+        self.execute()
+        self.assertEqual(self.writes, ["KV", "R2"])
+        self.assertTrue(
+            any("set" in call.args for call in self.github.call_args_list)
+        )
+
+    def test_drift(self):
+        self.preview()
+        self.present.add("KV")
+        self.assertRaises(sync.Invalid, self.execute)
+        self.assertFalse(self.writes)
+
+    def test_reject_old_environment(self):
+        self.args.env = "production"
+        self.add_resource_names()
+        self.assertRaises(sync.Invalid, self.execute)
+        self.assertFalse(self.writes)
+
+    def test_prod(self):
+        self.args.env = "prod"
+        self.assertRaises(sync.Invalid, self.execute)
+        self.add_resource_names()
+        self.preview()
+        self.assertRaises(sync.Invalid, self.execute)
+        self.assertFalse(self.writes)
+        self.args.confirm_prod = "demo/app/prod"
+        self.execute()
+        self.assertEqual(len(self.writes), 3)
+
+    def test_partial(self):
+        self.failure = "KV"
+        self.preview()
+        self.assertRaises(sync.Invalid, self.execute)
+        self.assertEqual(self.writes, ["D1", "KV"])
+        self.assertFalse(
+            any("set" in call.args for call in self.github.call_args_list)
+        )
+
+    def test_unconfirmed(self):
+        self.args.apply = True
+        self.assertRaises(sync.Invalid, self.execute)
+        self.assertFalse(self.writes)
+
+    def test_created_id_mismatch(self):
+        self.preview()
+        self.failure = "id"
+        self.assertRaises(sync.Invalid, self.execute)
+        self.assertEqual(self.writes, ["D1"])
+        self.assertFalse(
+            any("set" in call.args for call in self.github.call_args_list)
+        )
+
+    def test_incomplete(self):
+        self.api = lambda *args: {
+            "result": [],
+            "result_info": {"page": 1, "total_count": 2},
+        }
+        self.assertRaises(sync.Invalid, self.execute)
+        self.assertFalse(self.writes)
+
+
+@unittest.skipUnless(
+    ENV_SYNC_AVAILABLE, "github-env-sync Skill is not installed"
+)
 class EnvironmentChecks(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -410,6 +1081,9 @@ class EnvironmentChecks(unittest.TestCase):
         self.assertFalse(self.remote.writes)
 
 
+@unittest.skipUnless(
+    ENV_SYNC_AVAILABLE, "github-env-sync Skill is not installed"
+)
 class HookTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()

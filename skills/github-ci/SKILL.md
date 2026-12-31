@@ -1,15 +1,38 @@
 ---
 name: github-ci
-description: 初始化、检查或升级项目自有的 GitHub Actions Verify、Config、Deploy 模板、本地 Git 钩子、Changelog 和内置环境同步脚本。运行时不依赖第二个 Skill。
+description: 初始化、检查或升级 GitHub Actions；支持共享单 ci.yml 或独立 Verify、Config、Deploy 三工作流，并通过 config-sync manifest 将 GitHub Environment 配置发布到 Cloudflare 或其他目标。基础工作流不依赖其他 Skill；只有显式启用本地环境同步时才使用 github-env-sync。
 ---
 
 从目标仓库根目录运行。S 为此 Skill 所在目录。先读已有工作流、分支映射、锁文件、package.json、部署脚本和 git config --get core.hooksPath，核对 origin。保留项目自定义步骤和手动发布策略。检查请求只做预览。不要将密钥写入模板、日志或生成文件。
 
-## 新项目默认使用共享验证
+## 执行效率
+
+能用本 Skill 或项目现有 shell/Python 脚本完成的工作，不交给对话逐步推理。
+
+- 用 `rg`、`git status --short`、`git diff --stat` 和 Python 标准库做定向检查，只返回计数、路径、布尔结果、必要字段和首个错误。不要读取无关文件或完整日志。
+- 生成与改写优先运行 `scripts/init.py`、模板或项目脚本；执行者只选择参数、审核必要差异并核验退出状态，不手工复写大段 YAML、JSON 或重复逻辑。
+- 长输出先按失败步骤和最小上下文筛选。只有非敏感内容才可写入临时摘要；禁止保存或回显密钥、Token 和原始配置值。
+- 能用一条已验证脚本或命令完成的操作，不拆成多轮读取和推理。最终只报告结论、改动文件、校验结果和失败摘要。
+
+## 模式选择（先确认）
+
+工作流有两种互斥模式，执行前必须明确，不能根据“新项目”或仓库规模自行猜测：
+
+- `--shared`：只生成一个 `.github/workflows/ci.yml`，`verify` 调用固定的 `HelmAIlabs/github-ci` 共享工作流；加 `--deploy` 时在同一文件增加项目 `ci:deploy` 部署 job。
+- `--workflows`：生成独立的 `.github/workflows/verify.yml`、`config.yml`、`deploy.yml`，不依赖跨仓库工作流。
+
+用户只说裸 `$github-ci`、未给模式或无法从明确仓库约定判断时，先问一次：
+
+1. 使用共享单工作流（`--shared`）
+2. 使用独立三工作流（`--workflows`）
+
+确认后可用原参数或等价的 `--mode shared|workflows`。不要反问已经明确给出的模式；已有项目约定的明确模式可直接沿用并在结果中说明。
+
+## 共享单工作流模式（--shared）
 
 在目标仓库根目录运行 `python3 "$S/scripts/init.py" --shared` 预览，按请求追加 `--apply`。只有一个 .github/workflows/ci.yml。也可把生成的文件直接放进基础项目模板，所有账号共用同一份，无需替换仓库名。模板项目需要唯一的 npm、pnpm 或 Yarn 锁文件和 build 或 build:ci。组织需允许调用 HelmAIlabs/github-ci 及所用官方 Actions。PR、main 推送和手动触发均验证，不传递部署密钥。
 
-需要部署时使用 `--shared --deploy --require APP_ORIGIN --require CLOUDFLARE_API_TOKEN`，按项目替换字段。部署前必须验证成功。生产默认只允许 main 手动发布，--staging develop 开启 develop 推送到 staging，只有明确授权才加 --auto-prod。部署步骤、环境与字段声明留在调用仓库。已有工作流先在临时副本生成并比较，不直接并行启用。
+需要部署时使用 `--shared --deploy`。有 config-sync manifest 时由 manifest 路由字段并自动安装通用发布器；旧项目继续用 `--require APP_ORIGIN --require CLOUDFLARE_API_TOKEN` 和 `ci:deploy`。部署前必须验证成功。生产默认只允许 main 手动发布，`--staging develop` 开启 develop 推送到 staging，只有明确授权才加 `--auto-prod`。已有工作流先在临时副本生成并比较，不直接并行启用。
 
 共享引用固定到审核过的提交。升级时审核公开仓库差异，更新 scripts/init.py 中 VERIFY_REF 和调用项目中的 SHA。可用 Dependabot 的 github-actions 更新自动提 PR。不要传递 secrets: inherit。
 
@@ -17,7 +40,50 @@ description: 初始化、检查或升级项目自有的 GitHub Actions Verify、
 
 使用 python3 "$S/scripts/init.py" --workflows --require APP_ORIGIN --require CLOUDFLARE_API_TOKEN 预览。根据项目替换并重复 --require。需要测试环境自动发布时指定 --staging develop 或实际分支名。仅已授权生产自动发布时加 --auto-prod。默认 Node 24，可用 --node 指定。主分支为 main。检查完成后按请求加 --apply 写入。无公共仓库或跨仓库运行依赖。
 
-npm、pnpm、yarn 需唯一锁文件，后两者还需精确 packageManager。先核实构建、检查顺序及所需公开配置。以 .env.github.example 的独立分组 # [variables] 和 # [secrets] 声明字段，不含真实值。按已有部署命令实现 package.json 的 ci:deploy，负责目标校验、构建、资源验证、迁移、发布、清理及健康检查。只向部署步骤传递所需字段。若存在特有流程或多种工作流，先在临时副本生成，再逐项合并差异，避免并行重复部署。生成器不会覆盖不同文件。Verify 只做离线检查。Config 和 Deploy 各自在实际作业绑定环境。手动 Deploy 直接部署，仍校验必填项。实际环境访问需在授权仓库验证。
+npm、pnpm、yarn 需唯一锁文件，后两者还需精确 packageManager。先核实构建、检查顺序及所需公开配置。以 `.env.github.example` 的独立分组 `# [variables]` 和 `# [secrets]` 声明字段，不含真实值。新项目优先在 `.github/config-sync.json` 声明 deploy target；旧项目可继续实现 package.json 的 `ci:deploy`。只向部署步骤传递 schema 字段。若存在多种流程，先在临时副本生成并比较，避免并行重复部署。生成器不会覆盖不同文件。Verify 只做离线检查。实际环境访问需在授权仓库验证。
+
+## 配置驱动部署
+
+存在 `.github/config-sync.json` 时，生成器自动识别 `targets.deploy`，把 `assets/deploy.py` 与同版本 vendoring 的 `assets/config_contract.py` 固定复制到 `.github/github-ci/`，Deploy 不再要求项目维护 `ci:deploy`。发布脚本只读取 GitHub Actions 注入的 `vars.*` / `secrets.*`，运行时不导入或调用 `github-env-sync`：
+
+```json
+{
+  "version": 1,
+  "source": ".env.github.example",
+  "targets": {
+    "github": {"type": "github-environment", "environments": {"staging": ".env.github.staging.local", "prod": ".env.github.prod.local"}},
+    "deploy": {
+      "type": "cloudflare-worker",
+      "include": ["*"],
+      "exclude": ["DEPLOY_ONLY_FIELD"],
+      "build": ["VITE_*", "PUBLIC_*"],
+      "runtimeSecrets": ["APP_*", "STRIPE_*"],
+      "deploy": ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"],
+      "commands": {
+        "build": ["pnpm", "run", "build:ci"],
+        "deploy": ["cf", "deploy", "--prebuilt", "--provision=false", "--secrets-file", "{runtime_secrets_file}"]
+      }
+    }
+  },
+  "validators": [
+    {"match": "*_URL", "type": "httpsUrl"},
+    {"match": "APP_SECRET", "type": "minLength", "value": 32, "required": true}
+  ]
+}
+```
+
+- 每个纳入 deploy 的字段必须被 `build`、`runtimeSecrets`、`deploy` 或 healthcheck URL 路由；漏配在构建或写入前失败。`build` 只进入构建进程，`runtimeSecrets` 写入权限为 0600 的临时 JSON，`deploy` 只进入部署进程。
+- `{runtime_secrets_file}` 必须出现在 deploy 命令中；代码不包含任何项目字段名。`command` 和 `cloudflare-worker` 使用同一通用 provider 接口；新平台只增加 adapter，不修改项目配置格式。
+- 通用校验器与 `github-env-sync` 一致：`required`、`minLength`、`maxLength`、`pattern`、`prefix`、`suffix`、`httpsUrl`、`enum`。`value` 可按 staging/prod 配置；错误不回显配置值。
+- 预览默认不执行命令；Deploy 传入 `--apply` 才执行 build、deploy 和可选 healthcheck。健康检查可配置 `urlEnv`、`path`、`attempts`、`delaySeconds`、`expectedStatus`。
+
+独立 Verify 只选择一个完整检查入口，优先级为：
+
+1. `scripts["ci:verify"]`：项目显式声明的完整 CI 验证命令，生成器只运行它；
+2. `scripts["check"]`：视为完整验证入口，只运行它，不再重复 lint、test、typecheck 或 build；
+3. 两者都不存在时，才组合存在的 `lint`、`locale:check`、`typecheck`、`test`，最后运行 `build:ci` 或 `build`。
+
+若约定 `check` 并不覆盖完整验证，项目应显式提供 `ci:verify`，不要依赖生成器猜测脚本内部依赖。
 
 ## 网站与 SEO Onsite
 
@@ -26,7 +92,7 @@ github-ci 默认不生成 SEO 监控 workflow。已接入中央 SEO Onsite 的�
 ## 可选钩子
 
 - 加 --changelog 生成 main 的 post-merge 和独立日志脚本。提交正文可写 Change、Impact、Verify、Deploy，格式为字段名加英文冒号。只提交日志，不推送。
-- 仅明确启用同步时加 --env-sync，不再传入或查找另一个 Skill 目录。生成器内置 shell/Python 运行模块，把它复制到 .githooks/lib/env-sync；项目已有专用同步入口时仍保留其校验和写入路径，尤其是 Threadkeep。检查本地文件被 Git 忽略、分组、repo 和 env 标记、必填及 HTTPS 规则。
+- 仅明确启用同步时加 --env-sync。生成器查找已安装的 `github-env-sync`（相邻 Skill，或用 `GITHUB_ENV_SYNC_SKILL_DIR` 指定），把其 `scripts/sync.py` 和 `scripts/sync.sh` 固定复制到 `.githooks/lib/env-sync`；项目已有专用同步入口时仍保留其校验和写入路径，尤其是 Threadkeep。不要在本 Skill 中另写同步实现。
 - 直接执行同步时运行 bash .githooks/lib/env-sync/sync.sh --repo OWNER/REPO --env staging --env-file .env.github.staging.local；默认只预览，明确授权写入后加 --apply。脚本自行完成校验、预检、逐项写入和回读，不读取或回显配置值。
 - 将已有推送检查保留在 .githooks/project-checks，原安装步骤放入 project-install。确认自定义钩子参数和 stdin 可兼容，绝不覆盖其他 hooksPath。审核后执行 .githooks/install，记录本仓库映射快照。映射变更后重新核对并安装。环境同步发生在推送前，git push --dry-run 也可能实际写入；只读验证使用 bash .githooks/lib/env-sync/sync.sh --check-hook main。测试不使用真实写入。失败阻止推送，不能回滚已经同步的远端字段。
 - 新克隆需安装钩子。网页合并不会调用本地钩子。升级时生成临时副本后比较，运行 actionlint、日志测试和项目原有测试。未经授权不提交、部署或同步生产配置。

@@ -3,6 +3,6 @@
   "private": true,
   "scripts": {
     "test": "python3 -m unittest discover -s tests -p 'test_*.py' -v && node --test tests/changelog.test.mjs",
-    "build:ci": "node --check skills/github-ci/assets/hooks/changelog.mjs && python3 -c 'import pathlib,sys; [compile(pathlib.Path(name).read_text(), name, \"exec\") for name in sys.argv[1:]]' skills/github-ci/scripts/init.py skills/github-ci/assets/env-sync/sync.py tests/test_github_ci.py"
+    "build:ci": "node --check skills/github-ci/assets/hooks/changelog.mjs && python3 -c 'import pathlib,sys; [compile(pathlib.Path(name).read_text(), name, \"exec\") for name in sys.argv[1:]]' skills/github-ci/scripts/init.py skills/github-ci/assets/deploy.py skills/github-ci/assets/config_contract.py tests/test_github_ci.py"
   }
 }

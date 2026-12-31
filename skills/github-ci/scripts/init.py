@@ -1,13 +1,23 @@
 """Generate standalone files in the current repository. Preview unless --apply."""
 import argparse
-import importlib.util
+import fnmatch
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 
 assets = Path(__file__).resolve().parents[1] / "assets"
 VERIFY_REF = "48f99e8933781d68f3b6765565b86c80406ed2c8"
+SENSITIVE = re.compile(
+    r"(?:^|_)(?:SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|API_?KEY|ACCESS_KEY|"
+    r"SIGNING_KEY|DATABASE_URL|CONNECTION_STRING|CREDENTIALS?)(?:_|$)"
+)
+TOKEN = re.compile(
+    r"gh[pousr]_|github_pat_|[sr]k_(?:live|test)_|whsec_|"
+    r"-----BEGIN .*PRIVATE KEY|://[^/\s]+:[^/\s]+@|Bearer\s+",
+    re.I,
+)
 SETUP = """      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
@@ -16,19 +26,95 @@ SETUP = """      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90
           node-version: @NODE@
           package-manager-cache: false
 @INSTALL@"""
-parser = argparse.ArgumentParser()
-parser.add_argument("--apply", action="store_true")
+parser = argparse.ArgumentParser(
+    description=(
+        "Generate preview files for github-ci unless --apply is passed. "
+        "There is no implicit workflow mode: choose --shared or --workflows."
+    ),
+    epilog="""Workflow modes (mutually exclusive):
+  --shared          Generate only .github/workflows/ci.yml, pinned to
+                    HelmAIlabs/github-ci. With --deploy, add the project
+                    ci:deploy job to the same file.
+  --workflows       Generate independent .github/workflows/verify.yml,
+                    config.yml and deploy.yml.
+  --mode MODE       Explicit alias for --shared or --workflows.
+
+Defaults:
+  Preview only unless --apply; Node 24; main is the production branch.
+  Production deployment is manual unless --auto-prod is explicitly passed.
+  Standalone verification prefers scripts["ci:verify"], then scripts["check"],
+  and only falls back to individual lint/test/build steps when neither exists.
+
+Bare $github-ci must ask the user which mode to use before running this script.
+--env-sync requires the github-env-sync Skill (or GITHUB_ENV_SYNC_SKILL_DIR).
+
+Config-driven deployment:
+  .github/config-sync.json is detected automatically. When it defines
+  targets.deploy, the generator installs assets/deploy.py and no project
+  ci:deploy script is required. Routes and validators come from the manifest.
+""",
+    formatter_class=argparse.RawDescriptionHelpFormatter,
+)
+parser.add_argument(
+    "--apply",
+    action="store_true",
+    help="Write new files; without it, only preview what would be generated",
+)
 mode = parser.add_mutually_exclusive_group()
-mode.add_argument("--workflows", action="store_true")
-mode.add_argument("--shared", action="store_true", help="Generate one pinned reusable CI caller")
-parser.add_argument("--deploy", action="store_true", help="Include project deployment in --shared")
-parser.add_argument("--changelog", action="store_true")
-parser.add_argument("--env-sync", action="store_true", help="Include the built-in branch environment sync hook")
-parser.add_argument("--staging", help="branch for staging")
-parser.add_argument("--auto-prod", action="store_true")
-parser.add_argument("--node", type=int, default=24)
-parser.add_argument("--require", action="append", default=[])
+mode.add_argument(
+    "--workflows",
+    action="store_true",
+    help="Generate independent verify.yml, config.yml and deploy.yml",
+)
+mode.add_argument(
+    "--shared",
+    action="store_true",
+    help="Generate one ci.yml pinned to HelmAIlabs/github-ci",
+)
+mode.add_argument(
+    "--mode",
+    choices=("shared", "workflows"),
+    dest="mode_name",
+    help="Explicit alias for --shared or --workflows",
+)
+parser.add_argument(
+    "--deploy",
+    action="store_true",
+    help="Add deployment to --shared mode (--workflows always includes Deploy)",
+)
+parser.add_argument("--changelog", action="store_true", help="Generate local Changelog hooks")
+parser.add_argument(
+    "--env-sync",
+    action="store_true",
+    help="Include the branch environment sync hook from github-env-sync",
+)
+parser.add_argument("--staging", help="Allow deployment from this staging branch")
+parser.add_argument(
+    "--auto-prod",
+    action="store_true",
+    help="Allow production deployment from a push (requires explicit authorization)",
+)
+parser.add_argument("--node", type=int, default=24, help="Node.js version (default: 24)")
+parser.add_argument(
+    "--require",
+    action="append",
+    default=[],
+    help="Declare a required environment field; repeat for multiple fields",
+)
+parser.add_argument(
+    "--manifest",
+    help="Use .github/config-sync.json for manifest-driven deployment",
+)
 args = parser.parse_args()
+if args.mode_name == "shared":
+    args.shared = True
+elif args.mode_name == "workflows":
+    args.workflows = True
+
+manifest_file = None
+manifest_data = None
+manifest_target = None
+schema_path = ".env.github.example"
 
 
 def require(test, message):
@@ -60,21 +146,137 @@ jobs:
       node: {node}"""
 
 
-def env_sync_module():
-    spec = importlib.util.spec_from_file_location(
-        "github_ci_env_sync", assets / "env-sync" / "sync.py"
+def env_sync_root():
+    script = Path(__file__).absolute()
+    override = os.environ.get("GITHUB_ENV_SYNC_SKILL_DIR")
+    if override:
+        candidates = [Path(override)]
+    else:
+        candidates = [
+            script.parents[2] / "github-env-sync",
+            script.resolve().parents[2] / "github-env-sync",
+            Path.home() / ".agents/skills/github-env-sync",
+            Path.home() / ".codex/skills/github-env-sync",
+        ]
+    for candidate in candidates:
+        if all(
+            (candidate / "scripts" / name).is_file()
+            for name in ("sync.py", "sync.sh")
+        ):
+            return candidate
+    require(
+        False,
+        "--env-sync requires the github-env-sync Skill; install it or set "
+        "GITHUB_ENV_SYNC_SKILL_DIR",
     )
-    require(spec and spec.loader, "Missing built-in env-sync module")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+
+
+def variable_looks_secret(key, value=""):
+    return bool(SENSITIVE.search(key) or TOKEN.search(value))
+
+
+def load_deploy_manifest():
+    global manifest_file, manifest_data, manifest_target, schema_path
+    requested = args.manifest or ".github/config-sync.json"
+    path = Path(requested)
+    if args.manifest is None and not path.exists():
+        return
+    require(
+        not path.is_absolute()
+        and ".." not in path.parts
+        and re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*", requested),
+        "Manifest must be a safe repository-relative path",
+    )
+    require(
+        path.is_file() and not path.is_symlink(),
+        "Expected a regular non-symlink manifest",
+    )
+    require(path.stat().st_size <= 2**20, "Manifest exceeds 1 MiB")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        raise SystemExit("Invalid manifest JSON")
+    require(
+        isinstance(data, dict)
+        and type(data.get("version")) is int
+        and data["version"] == 1,
+        "Unsupported manifest version",
+    )
+    source = data.get("source", ".env.github.example")
+    require(
+        isinstance(source, str)
+        and source
+        and not Path(source).is_absolute()
+        and ".." not in Path(source).parts,
+        "Invalid manifest source",
+    )
+    targets = data.get("targets")
+    require(isinstance(targets, dict), "Manifest targets must be an object")
+    target = targets.get("deploy")
+    if target is not None:
+        require(isinstance(target, dict), "Invalid deploy target in manifest")
+        require(
+            target.get("type") in ("cloudflare-worker", "command"),
+            "Unsupported deploy provider",
+        )
+        commands = target.get("commands")
+        require(
+            isinstance(commands, dict)
+            and isinstance(commands.get("deploy"), list)
+            and commands["deploy"]
+            and all(
+                isinstance(value, str) and value
+                for value in commands["deploy"]
+            ),
+            "Deploy target requires a command list",
+        )
+    manifest_file = path.as_posix()
+    manifest_data = data
+    manifest_target = target
+    schema_path = source
+
+
+def route_fields(fields, target):
+    include = target.get("include", ["*"])
+    exclude = target.get("exclude", [])
+    return [
+        key
+        for key in fields
+        if any(fnmatch.fnmatchcase(key, pattern) for pattern in include)
+        and not any(fnmatch.fnmatchcase(key, pattern) for pattern in exclude)
+    ]
+
+
+def required_fields(fields, target):
+    required = list(args.require)
+    if manifest_data is None or target is None:
+        return required
+    rules = list(manifest_data.get("validators", []))
+    rules += target.get("validators", [])
+    selected = route_fields(fields, target)
+    for rule in rules:
+        if not isinstance(rule, dict):
+            continue
+        if rule.get("type") != "required" and rule.get("required") is not True:
+            continue
+        match = rule.get("match")
+        patterns = [match] if isinstance(match, str) else match
+        if not isinstance(patterns, list):
+            continue
+        for key in selected:
+            if any(
+                isinstance(pattern, str)
+                and fnmatch.fnmatchcase(key, pattern)
+                for pattern in patterns
+            ) and key not in required:
+                required.append(key)
+    return required
 
 
 def schema():
     fields = {}
     group = None
-    sync = env_sync_module()
-    for line in Path(".env.github.example").read_text().splitlines():
+    for line in Path(schema_path).read_text().splitlines():
         line = line.strip()
         if line in ("# [variables]", "# [secrets]"):
             group = line[3:-1]
@@ -85,7 +287,7 @@ def schema():
                     and key not in ("PATH","BASH_ENV","NODE_OPTIONS","LD_PRELOAD","ENV","SHELL"),
                     "Invalid, duplicate or reserved schema field")
             require(
-                group != "variables" or not sync.variable_looks_secret(key, value),
+                group != "variables" or not variable_looks_secret(key, value),
                 "Secret-like field must use [secrets]: " + key,
             )
             fields[key] = group
@@ -107,10 +309,12 @@ def workflows():
                 "Pin packageManager in package.json")
         install = ["npm install --global corepack@0.34.5", "corepack enable",
                    pm+" install "+("--immutable" if pm=="yarn" and not version.startswith("yarn@1.") else "--frozen-lockfile")]
-    checks = [key for key in ("lint","locale:check","typecheck","check","test") if key in scripts]
-    checks.append("build:ci" if "build:ci" in scripts else "build")
-    require(checks[-1] in scripts, "Provide build or build:ci")
     if args.shared:
+        require(
+            "build:ci" in scripts or "build" in scripts,
+            "Provide build or build:ci for shared verification",
+        )
+        checks = []
         directory = Path(".github/workflows")
         require(not any(directory.glob("*.y*ml")) or
                 all(p.name == "ci.yml" for p in directory.glob("*.y*ml")),
@@ -121,10 +325,35 @@ def workflows():
         if not args.deploy:
             files[target] = caller + "\n"
             return
-    require("ci:deploy" in scripts,
-            "Provide build or build:ci and project-owned ci:deploy before generating workflows")
+    elif "ci:verify" in scripts:
+        checks = ["ci:verify"]
+    elif "check" in scripts:
+        checks = ["check"]
+    else:
+        checks = [
+            key
+            for key in ("lint", "locale:check", "typecheck", "test")
+            if key in scripts
+        ]
+        build = "build:ci" if "build:ci" in scripts else "build"
+        require(build in scripts, "Provide ci:verify, check, build:ci or build")
+        checks.append(build)
+    manifest_deploy = manifest_target is not None
+    require(
+        manifest_deploy or "ci:deploy" in scripts,
+        "Provide a deploy manifest or project-owned ci:deploy before generating workflows",
+    )
     fields = schema()
-    require(args.require, "Specify --require for each mandatory environment field")
+    required = required_fields(fields, manifest_target)
+    require(
+        manifest_deploy or args.require,
+        "Specify --require for each mandatory environment field",
+    )
+    if manifest_deploy:
+        files[".github/github-ci/deploy.py"] = template("deploy.py") + "\n"
+        files[".github/github-ci/config_contract.py"] = (
+            template("config_contract.py") + "\n"
+        )
     guard = "github.ref == 'refs/heads/main'"
     pushes = ["main"] if args.auto_prod else []
     if args.staging:
@@ -138,7 +367,13 @@ def workflows():
         "PM":pm,"GUARD":guard,
         "PUSH": "  push:\n    branches: "+json.dumps(pushes) if pushes else "",
         "ENV":"\n".join("          "+k+": ${{ "+("vars" if v=="variables" else "secrets")+"."+k+" }}" for k,v in fields.items()),
-        "REQUIRED":" ".join(args.require),
+        "REQUIRED":" ".join(required),
+        "DEPLOY": (
+            f'python3 .github/github-ci/deploy.py --manifest {manifest_file} '
+            '--target deploy --environment "$DEPLOY_ENV" --apply'
+            if manifest_deploy
+            else pm + " run ci:deploy"
+        ),
     }
     if args.shared:
         # The caller owns the environment and explicit credential mapping.
@@ -162,7 +397,11 @@ def workflows():
 
 require(not args.deploy or args.shared, "--deploy requires --shared")
 require(not args.auto_prod or args.workflows or args.deploy, "--auto-prod requires deployment")
-require(args.workflows or args.shared or args.changelog or args.env_sync, "Select a module")
+require(
+    args.workflows or args.shared or args.changelog or args.env_sync,
+    "Select an explicit mode: --shared (one ci.yml) or --workflows "
+    "(verify.yml + config.yml + deploy.yml). For bare $github-ci, confirm the mode first.",
+)
 require(Path(git("rev-parse","--show-toplevel"))==Path.cwd(),"Run in repository root")
 url = git("remote","get-url","--push","--all","origin")
 match = re.fullmatch(r"(?:git@github\.com:|https://github\.com/|ssh://git@github\.com/)([\w.-]+/[\w.-]+?)(?:\.git)?",url)
@@ -171,6 +410,7 @@ repo = match[1]
 if args.staging:
     require(args.staging.lower()!="main" and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_./-]*",args.staging),"Invalid staging branch")
     git("check-ref-format","refs/heads/"+args.staging)
+load_deploy_manifest()
 files = {}
 if args.workflows or args.shared:
     workflows()
@@ -180,15 +420,52 @@ if args.changelog:
     for name in ("post-merge","changelog.mjs"):
         files[".githooks/"+name] = template("hooks/"+name).replace("REPO_SLUG",repo)+"\n"
 if args.env_sync:
-    schema()
-    require(args.require, "Specify required fields before enabling sync")
-    for name in ("sync.py","sync.sh"):
-        files[".githooks/lib/env-sync/"+name]=template("env-sync/"+name)+"\n"
+    fields = schema()
+    github_target = (
+        manifest_data.get("targets", {}).get("github")
+        if manifest_data
+        else None
+    )
+    if manifest_file:
+        require(
+            isinstance(github_target, dict)
+            and github_target.get("type") == "github-environment",
+            "Manifest requires a github-environment target",
+        )
+    required = required_fields(fields, github_target)
+    require(
+        manifest_file or args.require,
+        "Specify required fields before enabling sync",
+    )
+    source = env_sync_root()
+    for name in ("sync.py","sync.sh","config_contract.py"):
+        files[".githooks/lib/env-sync/"+name]=(
+            (source/"scripts"/name).read_text().rstrip()+"\n"
+        )
     files[".githooks/pre-push"]=template("hooks/pre-push")+"\n"
-    branches={"main":{"environment":"prod","envFile":".env.github.prod.local"}}
+    environments = (
+        github_target.get("environments", {})
+        if isinstance(github_target, dict)
+        else {}
+    )
+    branches={
+        "main": {
+            "environment": "prod",
+            "envFile": environments.get("prod", ".env.github.prod.local"),
+        }
+    }
     if args.staging:
-        branches[args.staging]={"environment":"staging","envFile":".env.github.staging.local"}
-    config=dict(enabled=True,repo=repo,schema=".env.github.example",require=args.require,branches=branches)
+        branches[args.staging]={
+            "environment": "staging",
+            "envFile": environments.get(
+                "staging", ".env.github.staging.local"
+            ),
+        }
+    config=dict(enabled=True,repo=repo,require=required,branches=branches)
+    if manifest_file:
+        config["manifest"] = manifest_file
+    else:
+        config["schema"] = schema_path
     files[".github/env-sync.json"]=json.dumps(config,indent=2)+"\n"
 
 pending=[]
