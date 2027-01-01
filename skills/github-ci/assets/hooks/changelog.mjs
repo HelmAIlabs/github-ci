@@ -195,7 +195,7 @@ export function update(before, after, cwd = process.cwd()) {
       ancestor = git("merge-base", m[1], after) === m[1];
     } catch (error) {
       if (git("rev-parse", "--is-shallow-repository") !== "true" ||
-          git("rev-list", "--ignore-missing", "-1", m[1] + "^{commit}"))
+          (error.status !== 1 && git("rev-list", "--ignore-missing", "-1", m[1] + "^{commit}")))
         throw error;
       // A marker already recorded in the previous main tree predates this merge.
       if (git("merge-base", before, after) !== before ||

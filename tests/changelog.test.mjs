@@ -98,6 +98,11 @@ test("shallow clones insert above markers in the previous tree", (t) => {
   shallowGit("merge", "--ff-only", "-q", "topic");
   const after = shallowGit("rev-parse", "HEAD");
   assert.equal(update(shallowGit("rev-parse", "HEAD~1"), after, shallow), true);
+  // Retain the old commit without reconnecting the shallow boundary.
+  shallowGit("restore", "CHANGELOG.md");
+  shallowGit("fetch", "-q", "--depth=1", "origin", delivered);
+  shallowGit("cat-file", "-e", delivered);
+  assert.equal(update(shallowGit("rev-parse", "HEAD~1"), after, shallow), true);
   const log = readFileSync(join(shallow, "CHANGELOG.md"), "utf8");
   assert.ok(log.indexOf(after) < log.indexOf(delivered));
   assert.match(

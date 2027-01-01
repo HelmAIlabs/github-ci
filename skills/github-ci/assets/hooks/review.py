@@ -2,6 +2,7 @@
 """Run a blocking Codex code review against a local git diff."""
 from __future__ import annotations
 
+from contextlib import ExitStack
 import json
 import os
 import secrets
@@ -336,22 +337,41 @@ def run_review(command, prompt, cwd, timeout):
         if os.name == "posix":
             for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
                 previous[sig] = signal.signal(sig, cancel)
-        with subprocess.Popen(
-            command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, encoding="utf-8", errors="replace", start_new_session=os.name == "posix",
-        ) as child:
+        with ExitStack() as stack:
+            streams = [subprocess.PIPE] * 3
+            if os.name == "nt":
+                # Avoid Windows pipe reader threads waiting on inherited handles.
+                streams = [stack.enter_context(tempfile.TemporaryFile()) for _ in range(3)]
+                streams[0].write(prompt.encode("utf-8"))
+                streams[0].seek(0)
+                prompt = None
+            child = stack.enter_context(subprocess.Popen(
+                command, cwd=cwd, stdin=streams[0], stdout=streams[1], stderr=streams[2],
+                encoding="utf-8", errors="replace", start_new_session=os.name == "posix",
+            ))
             try:
                 ready = True
                 if cancelled:
                     raise SystemExit(128 + cancelled)
                 stdout, stderr = child.communicate(prompt, timeout=timeout)
+                if os.name == "nt":
+                    for stream in streams[1:]:
+                        stream.seek(0)
+                    stdout, stderr = [f.read().decode("utf-8", "replace") for f in streams[1:]]
                 return subprocess.CompletedProcess(command, child.returncode, stdout, stderr)
             except BaseException:
                 ready = False
                 try:
                     if os.name == "posix":
                         os.killpg(child.pid, signal.SIGKILL)
-                    else:
+                    elif child.poll() is None:
+                        try:
+                            subprocess.run(
+                                ["taskkill.exe", "/PID", str(child.pid), "/T", "/F"],
+                                timeout=5, capture_output=True, check=False,
+                            )
+                        except (OSError, subprocess.TimeoutExpired):
+                            pass
                         child.kill()
                 except ProcessLookupError:
                     pass

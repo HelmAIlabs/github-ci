@@ -518,7 +518,7 @@ def workflows():
         result=template(source_name)
         if name == "config.yml" and args.config_check:
             require("ci:config" in scripts, "--config-check requires project ci:config")
-            result = result.replace("    steps:\n", "    steps:\n@SETUP@\n")
+            result = result.replace("      - name: Check required settings", "@SETUP@\n      - name: Check required settings")
             result += "\n" + template("config-check.yml")
 
         for key,value in replacements.items():

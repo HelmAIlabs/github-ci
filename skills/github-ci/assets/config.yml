@@ -5,6 +5,14 @@ on:
 @CALL_SECRETS@permissions:
   contents: read
 jobs:
+  reject-ref:
+    if: ${{ !(@GUARD@) }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Reject an unsupported branch or tag
+        run: |
+          echo "::error::Select a configured deployment branch"
+          exit 1
   config:
     if: @GUARD@
     runs-on: ubuntu-latest
