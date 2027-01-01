@@ -125,6 +125,8 @@ github-ci 默认不生成 SEO 监控 workflow。已接入中央 SEO Onsite 的�
 
 默认提交审查静默等待，每个差异块保留前后各 12 行上下文。可用 `CODE_REVIEW_TIMEOUT_SECONDS` 设置 Codex 执行时限（整数秒，默认 180，范围 1–3600）。超时会阻止提交，POSIX 系统同时终止该审查进程组。自定义 `ci:review` 自行管理超时。
 
-独立工作流支持 `--strict-deploy` 强制手动部署也通过 Verify 和 Config，`--config-check` 在 Config 中调用只读 ci:config 并转发 schema 声明的可选密钥。用 `--auto-deploy-var AUTO_DEPLOY` 限制自动发布，`--verify-push develop` 增加验证分支，重复 `--push-path` 限制推送路径。`--deploy-name` 指定部署任务显示名。
+独立工作流支持 `--strict-deploy` 强制手动部署也通过 Verify 和 Config，`--config-check` 在 Config 中调用只读 ci:config 并转发 schema 声明的可选密钥。用 `--auto-deploy-var AUTO_DEPLOY` 限制自动发布，`--verify-push dev_ci` 增加验证分支，重复 `--push-path` 限制推送路径。`--deploy-name` 指定部署任务显示名。
 
 项目专用同步钩子使用 `--project-env-sync --staging dev_ci` 迁移已有 staging 映射，保留 main、环境文件与项目检查。禁止与 `--env-sync` 同时使用。
+
+项目 `ci:review` 只在 HEAD、暂存区和工作区的 scripts 一致时运行。首次添加或修改审查命令时使用内置审查。二进制内容需由项目审查器处理或显式排除，`REVIEW_EXCLUDE_PATHS` 接受冒号分隔的文件和目录路径。

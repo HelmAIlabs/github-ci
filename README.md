@@ -37,7 +37,7 @@ python3 ~/Codex/github-ci/skills/github-ci/scripts/init.py \
 - 独立工作流的 Config 默认只接收必填字段，可与 Verify 并行运行。`--config-check` 额外执行项目的只读 `ci:config`，该步骤会接收 schema 声明的可选字段。请确保脚本只做校验，不写入远端。
 - `--strict-deploy` 要求手动发布也通过 Verify 和 Config。默认手动发布跳过 Verify，仍要求 Config 成功。
 - `--auto-deploy-var AUTO_DEPLOY` 只在仓库变量为 `true` 时允许推送触发发布。生产自动发布仍须显式启用 `--auto-prod`。
-- `--verify-push develop` 增加单独验证的分支。可重复传入 `--push-path` 筛选 Verify 和 Deploy 的 push 事件。PR 不受该筛选影响。用 `--deploy-name` 保留外部工具依赖的部署任务名称。
+- `--verify-push dev_ci` 增加单独验证的分支。可重复传入 `--push-path` 筛选 Verify 和 Deploy 的 push 事件。PR 不受该筛选影响。用 `--deploy-name` 保留外部工具依赖的部署任务名称。
 - 项目存在 `.github/config-sync.json` 时，会同时复制 `.github/github-ci/deploy.py` 和 `.github/github-ci/config_contract.py`，使用 manifest 驱动发布。
 
 也可使用快捷命令 `github-ci-init`（已安装到 `~/.local/bin`，软链到 `scripts/init-project.sh`），只传项目名即可使用默认并行方案：
@@ -104,3 +104,5 @@ generated workflow validation enabled.
 成功之后追加的可选步骤，不是独立流程。
 
 默认提交审查静默等待，每个差异块保留前后各 12 行上下文。可用 `CODE_REVIEW_TIMEOUT_SECONDS` 设置 Codex 执行时限（整数秒，默认 180，范围 1–3600）。超时会阻止提交，POSIX 系统同时终止该审查进程组。自定义 `ci:review` 自行管理超时。
+
+项目 `ci:review` 只在 HEAD、暂存区和工作区的 scripts 一致时运行。首次添加或修改审查命令时使用内置审查。二进制内容需由项目审查器处理或显式排除，`REVIEW_EXCLUDE_PATHS` 接受冒号分隔的文件和目录路径。

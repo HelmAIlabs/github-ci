@@ -123,6 +123,14 @@ class Generator(unittest.TestCase):
         self.assertNotIn("secrets.OPTIONAL", config.split("Validate configuration")[0])
         self.assertIn("secrets.OPTIONAL", config.split("Validate configuration")[1])
         self.assertNotIn("secrets.", verify)
+        (self.root / ".githooks").mkdir()
+        for name in ["merge.py", "merge_test.py"]:
+            (self.root / ".githooks" / name).write_text('branch = "develop"  # development\n')
+        migration = (*args, "--verify-push", "dev_ci", "--upgrade", "--migrate-merge-branch")
+        self.generate(*migration, "--apply")
+        for name in ["merge.py", "merge_test.py"]:
+            self.assertEqual((self.root / ".githooks" / name).read_text(),
+                             'branch = "dev_ci"  # development\n')
 
     def test_project_staging_migration(self):
         hooks = self.root / ".githooks"
@@ -859,7 +867,7 @@ class Generator(unittest.TestCase):
         self.assertTrue(pre_commit.is_file())
         self.assertTrue(pre_commit.stat().st_mode & 0o111)
         self.assertIn("REVIEW_MODE=staged", pre_commit.read_text())
-        self.assertIn('"${python[@]}" .githooks/lib/review.py', pre_commit.read_text())
+        self.assertIn('"${python[@]}" -I .githooks/lib/review.py', pre_commit.read_text())
         self.assertIn("python=(py -3)", pre_commit.read_text())
         self.assertIn("pnpm run ci:review", pre_commit.read_text())
         review_script = self.root / ".githooks/lib/review.py"
@@ -927,6 +935,30 @@ class Generator(unittest.TestCase):
         with lock_file.open() as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
+    def test_unreadable_review_inputs_block_commit(self):
+        self.generate("--code-review", "--apply")
+        (self.root / "package.json").write_text("{")
+        self.command(".githooks/pre-commit", success=False, error="valid package.json")
+        (self.root / "package.json").write_text("{}")
+        (self.root / "asset").write_bytes(b"\x00example")
+        self.command("git", "add", "asset")
+        self.command(".githooks/pre-commit", success=False, error="binary changes")
+        with patch.dict(os.environ, REVIEW_EXCLUDE_PATHS="asset"):
+            self.command(".githooks/pre-commit")
+        (self.root / "package.json").write_text(json.dumps({"scripts": {"ci:review": "true"}}))
+        self.command(".githooks/pre-commit", success=False, error="stage changes")
+        self.command("git", "add", "package.json")
+        self.command(".githooks/pre-commit", success=False, error="binary changes")
+
+    def test_review_diff_ignores_text_conversion(self):
+        import runpy
+        review = runpy.run_path(str(ROOT / "skills/github-ci/assets/hooks/review.py"))
+        (self.root / ".gitattributes").write_text("*.txt diff=custom\n")
+        self.command("git", "config", "diff.custom.textconv", "false")
+        (self.root / "example.txt").write_text("raw staged input\n")
+        self.command("git", "add", "example.txt")
+        self.assertIn("+raw staged input", review["staged_diff"](self.root, ["."]))
+
     def test_bundled_review_blocks_and_passes(self):
         (self.root / "staged.txt").write_text("BUG\n")
         self.command("git", "add", "staged.txt")
@@ -973,6 +1005,12 @@ class Generator(unittest.TestCase):
         )
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn("blocking issues", failed.stderr)
+        no_report = subprocess.run(
+            [sys.executable, str(review)], cwd=self.root, text=True, capture_output=True,
+            env=dict(env, STUB_VERDICT="pass", CODE_REVIEW_REPORT_DIR="staged.txt"),
+        )
+        self.assertNotEqual(no_report.returncode, 0)
+        self.assertIn("unable to save review report", no_report.stderr)
 
     def test_manifest_requires_mode_confirmation(self):
         manifest = (

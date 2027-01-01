@@ -47,6 +47,9 @@ SCHEMA = {
 
 
 def git(*args: str, cwd: Path) -> str:
+    if args and args[0] == "diff":
+        args = ("diff", "--no-ext-diff", "--no-textconv", "--no-color",
+                "--ignore-submodules=none", "--submodule=short", *args[1:])
     result = subprocess.run(
         ["git", *args],
         cwd=cwd,
@@ -76,7 +79,7 @@ def excluded_paths() -> list[str]:
 def review_pathspecs(excluded: list[str]) -> list[str]:
     pathspecs = ["."]
     pathspecs.extend(
-        f":(exclude,glob){item}/**" for item in excluded
+        f":(exclude,literal){item}" for item in excluded
     )
     return pathspecs
 
@@ -85,7 +88,6 @@ def staged_diff(root: Path, pathspecs: list[str]) -> str:
     return git(
         "diff",
         "--cached",
-        "--no-ext-diff",
         "--unified=12",
         "--",
         *pathspecs,
@@ -226,7 +228,7 @@ def write_report(
             ),
             "- Excluded scope: "
             + (
-                ", ".join(f"`{safe_text(item)}/**`" for item in excluded)
+                ", ".join(f"`{safe_text(item)}`" for item in excluded)
                 or "无"
             ),
             "- Unreviewed staged files: "
@@ -321,6 +323,15 @@ def finish_with_error(
     return 1
 
 
+def windows_taskkill() -> str:
+    import ctypes
+    directory = ctypes.create_unicode_buffer(32768)
+    size = ctypes.windll.kernel32.GetSystemDirectoryW(directory, len(directory))
+    if not 0 < size < len(directory):
+        raise OSError("Cannot resolve Windows system directory")
+    return str(Path(directory.value) / "taskkill.exe")
+
+
 def run_review(command, prompt, cwd, timeout):
     previous = {}
     ready = False
@@ -367,7 +378,7 @@ def run_review(command, prompt, cwd, timeout):
                     elif child.poll() is None:
                         try:
                             subprocess.run(
-                                ["taskkill.exe", "/PID", str(child.pid), "/T", "/F"],
+                                [windows_taskkill(), "/PID", str(child.pid), "/T", "/F"],
                                 timeout=5, capture_output=True, check=False,
                             )
                         except (OSError, subprocess.TimeoutExpired):
@@ -418,6 +429,14 @@ def main() -> int:
     excluded_files = [
         name for name in all_files if name not in included_files
     ]
+    stats = git("diff", "--cached", "--numstat", "-z", "--no-renames",
+                "--", *pathspecs, cwd=root)
+    if any(row.startswith("-\t-\t") for row in stats.split("\0")):
+        return finish_with_error(
+            root, started,
+            "Code review blocked: binary changes require explicit exclusion or a project ci:review.",
+            included_files, excluded, excluded_files,
+        )
     diff = staged_diff(root, pathspecs)
     if git("write-tree", cwd=root).strip() != tree_before:
         return finish_with_error(
@@ -546,8 +565,10 @@ def main() -> int:
         excluded_files,
         result=result,
     )
-    if report:
-        print(f"Review report: {report}")
+    if report is None:
+        print("Code review blocked: unable to save review report.", file=sys.stderr)
+        return 1
+    print(f"Review report: {report}")
     findings = result.get("findings", [])
     blocking = result.get("verdict") != "pass" or any(
         isinstance(item, dict)
@@ -559,6 +580,9 @@ def main() -> int:
             "Code review found blocking issues; fix them before committing.",
             file=sys.stderr,
         )
+        return 1
+    if git("write-tree", cwd=root).strip() != tree_before:
+        print("Code review blocked: staged index changed while saving report.", file=sys.stderr)
         return 1
     return 0
 

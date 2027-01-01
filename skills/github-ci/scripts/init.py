@@ -126,6 +126,7 @@ parser.add_argument(
     help="Use .github/config-sync.json for manifest-driven deployment",
 )
 parser.add_argument("--project-env-sync", action="store_true", help="Map staging for an existing project-owned push hook")
+parser.add_argument("--migrate-merge-branch", action="store_true", help="Migrate legacy develop/main merge helpers to dev_ci/main")
 parser.add_argument("--verify-push", help="Extra branch for standalone Verify pushes")
 parser.add_argument("--push-path", action="append", default=[], help="Restrict push triggers to matching paths")
 parser.add_argument("--auto-deploy-var", help="Require this repository variable to equal true for push deployments")
@@ -591,6 +592,16 @@ if args.code_review:
 if args.changelog:
     for name in ("post-merge","changelog.mjs"):
         files[".githooks/"+name] = template("hooks/"+name).replace("REPO_SLUG",repo)+"\n"
+if args.migrate_merge_branch:
+    require(args.upgrade and args.verify_push == "dev_ci",
+            "Merge helper migration requires --upgrade --verify-push dev_ci")
+    for name in (".githooks/merge.py", ".githooks/merge_test.py"):
+        path = Path(name)
+        require(not path.is_symlink() and not path.parent.is_symlink() and path.is_file(),
+                "Expected project merge helper " + name)
+        source = path.read_text(encoding="utf-8")
+        require('"develop"' in source or '"dev_ci"' in source, "Unknown merge helper " + name)
+        files[name] = re.sub(r"\bdevelop\b", "dev_ci", source)
 if args.project_env_sync:
     require(not args.env_sync and args.staging, "Project sync requires --staging without --env-sync")
     require(Path(".githooks/project-checks").is_file() and Path(".githooks/pre-push").is_file(),
