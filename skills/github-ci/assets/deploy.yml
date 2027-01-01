@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: deploy-@GROUP@
+  group: @GROUP@
   cancel-in-progress: false
 jobs:
   verify:

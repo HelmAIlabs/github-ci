@@ -50,13 +50,18 @@ def git(*args: str, cwd: Path) -> str:
     if args and args[0] == "diff":
         args = ("diff", "--no-ext-diff", "--no-textconv", "--no-color",
                 "--ignore-submodules=none", "--submodule=short", *args[1:])
+    env = os.environ.copy()
+    for flag in ("GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS",
+                 "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"):
+        env.pop(flag, None)
     result = subprocess.run(
         ["git", *args],
+        env=env,
         cwd=cwd,
         capture_output=True,
         check=False,
     )
-    stdout = result.stdout.decode("utf-8", errors="replace")
+    stdout = result.stdout.decode("utf-8", errors="strict" if "--name-only" in args else "replace")
     if result.returncode != 0:
         message = (
             result.stderr.decode("utf-8", errors="replace").strip()
@@ -78,9 +83,11 @@ def excluded_paths() -> list[str]:
 
 def review_pathspecs(excluded: list[str]) -> list[str]:
     pathspecs = ["."]
-    pathspecs.extend(
-        f":(exclude,literal){item}" for item in excluded
-    )
+    for item in excluded:
+        if any(char in item for char in "*?["):
+            pathspecs.extend([f":(exclude,glob){item}", f":(exclude,glob){item}/**"])
+        else:
+            pathspecs.append(f":(exclude,literal){item}")
     return pathspecs
 
 
@@ -413,7 +420,7 @@ def main() -> int:
             subprocess.check_output(
                 ["git", "rev-parse", "--show-toplevel"]
             )
-        ).strip()
+        ).removesuffix("\n")
     )
     os.chdir(root)
     excluded = excluded_paths()
@@ -426,19 +433,47 @@ def main() -> int:
         return (git("write-tree", cwd=root).strip() != tree_before or
                 review_base(root) != base)
 
-    def names(paths):
-        raw = git("diff", "--name-only", "-z", "--no-renames", *trees, "--", *paths, cwd=root)
+    def names(paths, *options):
+        raw = git("diff", "--name-only", "-z", "--no-renames", *options, *trees, "--", *paths, cwd=root)
         return [name for name in raw.split("\0") if name]
+
+    all_files = names([])
+    deleted = set(names([], "--diff-filter=D"))
+    private_deletions = set()
+    for name in all_files:
+        filename = Path(name).name.lower()
+        sensitive = (
+            filename in {".env", ".dev.vars", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"}
+            or (filename.startswith((".env.", ".dev.vars."))
+                and not filename.endswith((".example", ".sample", ".template")))
+            or filename.endswith((".p12", ".pfx", ".key", ".pem", ".jks", ".p8"))
+        )
+        if sensitive:
+            if name in deleted:
+                # A rename also has an added destination. Require a deletion-only
+                # commit so no relocated content is sent, even after edits.
+                if len(deleted) != len(all_files):
+                    print("Code review blocked: commit private deletions separately.",
+                          file=sys.stderr)
+                    return 1
+                private_deletions.add(name)
+                pathspecs.append(f":(exclude,literal){name}")
+                continue
+            print("Code review blocked: unstage local configuration or private key files before review.",
+                  file=sys.stderr)
+            return 1
 
     included_files = names(pathspecs)
     included = set(included_files)
-    excluded_files = [name for name in names([]) if name not in included]
+    if private_deletions & included:
+        raise RuntimeError("Private deletions were not excluded from review")
+    excluded_files = [name for name in all_files if name not in included]
     stats = git("diff", "--numstat", "-z", "--no-renames", *trees,
                 "--", *pathspecs, cwd=root)
     if any(row.startswith("-\t-\t") for row in stats.split("\0")):
         return finish_with_error(
             root, started,
-            "Code review blocked: binary changes require explicit exclusion or a project ci:review.",
+            "Code review blocked: binary changes require explicit exclusion from text review.",
             included_files, excluded, excluded_files,
         )
     diff = staged_diff(root, pathspecs, *trees)

@@ -1,0 +1,14 @@
+"${python[@]}" -I -c '
+import json, subprocess, sys
+from pathlib import Path
+path = Path("package.json")
+if path.is_symlink():
+    sys.exit("Refusing symlink package.json")
+manifests = [path.read_bytes()] if path.exists() else []
+if subprocess.check_output(["git", "ls-files", "--cached", "--", "package.json"]):
+    manifests.append(subprocess.check_output(["git", "show", ":package.json"]))
+for raw in manifests:
+    scripts = json.loads(raw.decode("utf-8-sig")).get("scripts", {})
+    if not isinstance(scripts, dict) or "ci:review" in scripts:
+        sys.exit("Check scripts and regenerate --code-review to install project ci:review")
+'

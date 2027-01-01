@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cd "$(git rev-parse --show-toplevel)"
+# Git starts non-bare pre-commit hooks at the worktree root.
 
 export REVIEW_MODE=staged
 export REVIEW_BASE_SHA=
@@ -11,50 +11,13 @@ python=(python3)
 if [[ "${OS:-}" == Windows_NT ]] && command -v py >/dev/null; then
   python=(py -3)
 fi
-mode=$("${python[@]}" -I -c '
-import json, os, subprocess, sys
-from pathlib import Path
-
-def scripts(data):
-    try:
-        value = json.loads(data.decode("utf-8-sig")).get("scripts", {})
-        if not isinstance(value, dict):
-            raise ValueError
-        if "ci:review" in value and not (isinstance(value["ci:review"], str) and value["ci:review"].strip()):
-            raise ValueError
-        return value
-    except (ValueError, AttributeError):
-        sys.exit("Code review blocked: cannot read valid package.json scripts")
-
-path = Path("package.json")
-if path.is_symlink():
-    sys.exit("Code review blocked: package.json is a symlink")
-working = scripts(path.read_bytes()) if os.path.lexists(path) else {}
-tracked = subprocess.check_output(["git", "ls-files", "--cached", "--", "package.json"])
-staged = scripts(subprocess.check_output(["git", "show", ":package.json"])) if tracked else {}
-if "ci:review" in working or "ci:review" in staged:
-    if working != staged:
-        sys.exit("Code review blocked: stage changes to package.json scripts first")
-    # Never run a reviewer introduced by the commit it would approve.
-    baseline = subprocess.run(["git", "show", "HEAD:package.json"], capture_output=True)
-    known = baseline.returncode == 0 and scripts(baseline.stdout) == staged
-    sys.stdout.write("project" if known else "bundled")
-else:
-    sys.stdout.write("bundled")
-')
-if [[ "$mode" == project ]]; then
-  if [[ -f pnpm-lock.yaml ]]; then
-    runner=(pnpm run ci:review)
-  elif [[ -f yarn.lock ]]; then
-    runner=(yarn run ci:review)
-  else
-    runner=(npm run ci:review)
-  fi
-elif [[ "$mode" == bundled ]]; then
-  runner=("${python[@]}" -I .githooks/lib/review.py)
-else
-  echo "Invalid review mode" >&2
+snapshot=$(git write-tree)
+"${python[@]}" -I .githooks/lib/review.py
+# init.py appends the project ci:review runner when declared at generation.
+# Detect a newly introduced script instead of silently omitting its checks.
+@PROJECT_REVIEW@
+current=$(git write-tree)
+if [[ "$snapshot" != "$current" ]]; then
+  echo "Staged changes changed during review. Retry the commit." >&2
   exit 1
 fi
-
-exec "${runner[@]}"

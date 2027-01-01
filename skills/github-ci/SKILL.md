@@ -56,7 +56,7 @@ description: 初始化、检查或升级 GitHub Actions；支持共享单 ci.yml
 
 npm、pnpm、yarn 需唯一锁文件，后两者还需精确 packageManager。先核实构建、检查顺序及所需公开配置。以 `.env.github.example` 的独立分组 `# [variables]` 和 `# [secrets]` 声明字段，不含真实值。新项目优先在 `.github/config-sync.json` 声明 deploy target；旧项目可继续实现 package.json 的 `ci:deploy`。只向部署步骤传递 schema 字段。若存在多种流程，先用 `--upgrade` 预览比较并避免并行重复部署；不带 `--upgrade` 时生成器不会覆盖不同文件。Verify 的 checks/unit/build 只做离线检查。实际环境访问需在授权仓库验证。
 
-- `--code-review` 当前只做本地提交前门禁：生成 `.githooks/pre-commit`、`.githooks/install` 与默认审查器 `.githooks/lib/review.py`。提交前设置 `REVIEW_MODE=staged`：项目 `package.json` 存在 `ci:review` 脚本时优先执行它；否则默认审查器调用本机已登录的 Codex CLI 审查暂存区 diff（默认通过 `REVIEW_EXCLUDE_PATHS` 排除 vendored `.githooks/lib/env-sync`，可用冒号分隔覆盖），返回结构化 findings，把报告写入 `docs/reviews/code-review-<timestamp>.md`（可用 `CODE_REVIEW_REPORT_DIR` 覆盖目录），并在存在必须修复的 bug 时以非零退出码阻止 commit。安装 hook 运行 `.githooks/install`。后续再按需扩展为 CI review job，当前不转发 review secret、不生成 CI review job。
+- `--code-review` 当前只做本地提交前门禁：生成 `.githooks/pre-commit`、`.githooks/install` 与默认审查器 `.githooks/lib/review.py`。提交前设置 `REVIEW_MODE=staged`：默认审查器调用本机已登录的 Codex CLI 审查暂存区 diff（默认通过 `REVIEW_EXCLUDE_PATHS` 排除 vendored `.githooks/lib/env-sync`，可用冒号分隔覆盖），返回结构化 findings，把报告写入 `docs/reviews/code-review-<timestamp>.md`（可用 `CODE_REVIEW_REPORT_DIR` 覆盖目录），并在存在必须修复的 bug 时以非零退出码阻止 commit。安装 hook 运行 `.githooks/install`。后续再按需扩展为 CI review job，当前不转发 review secret、不生成 CI review job。
 
 ## 配置驱动部署
 
@@ -129,4 +129,6 @@ github-ci 默认不生成 SEO 监控 workflow。已接入中央 SEO Onsite 的�
 
 项目专用同步钩子使用 `--project-env-sync --staging dev_ci` 迁移已有 staging 映射，保留 main、环境文件与项目检查。禁止与 `--env-sync` 同时使用。
 
-项目 `ci:review` 只在 HEAD、暂存区和工作区的 scripts 一致时运行。首次添加或修改审查命令时使用内置审查。二进制内容需由项目审查器处理或显式排除，`REVIEW_EXCLUDE_PATHS` 接受冒号分隔的文件和目录路径。
+内置审查始终先运行。生成时已声明的项目 `ci:review` 作为附加检查，新增或移除该脚本需重新生成钩子。二进制内容需显式排除，`REVIEW_EXCLUDE_PATHS` 接受冒号分隔的文件和目录路径。
+
+需要延续原有分支部署并发组时，用 `--concurrency-prefix cloudflare-deploy` 保持旧任务与新任务互斥。已有 develop/main 合并助手迁移可在升级时追加 `--migrate-merge-branch --verify-push dev_ci`。

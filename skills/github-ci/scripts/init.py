@@ -130,6 +130,7 @@ parser.add_argument("--migrate-merge-branch", action="store_true", help="Migrate
 parser.add_argument("--verify-push", help="Extra branch for standalone Verify pushes")
 parser.add_argument("--push-path", action="append", default=[], help="Restrict push triggers to matching paths")
 parser.add_argument("--auto-deploy-var", help="Require this repository variable to equal true for push deployments")
+parser.add_argument("--concurrency-prefix", help="Keep the branch deployment concurrency group prefix")
 parser.add_argument("--deploy-name", help="Display name of the deployment job")
 parser.add_argument("--strict-deploy", action="store_true", help="Also require Verify and Config on manual runs")
 parser.add_argument("--config-check", action="store_true", help="Run read-only ci:config in Config")
@@ -486,7 +487,7 @@ def workflows():
 
     replacements = {
         "TARGETS": "\n".join(targets),
-        "GROUP": group,
+        "GROUP": (args.concurrency_prefix or "deploy") + "-" + group,
         "RELEASE_ENV": ("${{ github.ref == 'refs/heads/main' && 'prod' || 'staging' }}"
                         if args.shared else "${{ needs.config.outputs.environment }}"),
         "VERIFY_PUSH": verify_push,
@@ -545,10 +546,12 @@ def workflows():
 
 
 require(args.workflows or not any((args.verify_push, args.push_path, args.auto_deploy_var,
-        args.deploy_name, args.strict_deploy, args.config_check)), "Deployment options require --workflows")
+        args.deploy_name, args.strict_deploy, args.config_check, args.concurrency_prefix)), "Deployment options require --workflows")
 if args.verify_push is not None:
     require(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_./-]*", args.verify_push), "Invalid Verify branch")
     git("check-ref-format", "refs/heads/" + args.verify_push)
+if args.concurrency_prefix is not None:
+    require(re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", args.concurrency_prefix), "Invalid concurrency prefix")
 if args.deploy_name is not None:
     require(re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", args.deploy_name), "Invalid deploy name")
 if args.auto_deploy_var is not None:
@@ -588,7 +591,23 @@ if args.workflows or args.shared:
 if args.changelog or args.env_sync or args.code_review:
     files[".githooks/install"] = template("hooks/install")+"\n"
 if args.code_review:
-    files[".githooks/pre-commit"] = template("hooks/pre-commit")+"\n"
+    package = Path("package.json")
+    project_review = template("hooks/check-review-config")
+    if package.exists():
+        require(package.is_file() and not package.is_symlink(), "Expected regular package.json")
+        try:
+            scripts = json.loads(package.read_text(encoding="utf-8-sig")).get("scripts", {})
+        except (ValueError, AttributeError):
+            raise SystemExit("Expected valid package.json")
+        require(isinstance(scripts, dict), "Expected valid package.json scripts")
+        if "ci:review" in scripts:
+            require(isinstance(scripts["ci:review"], str) and scripts["ci:review"].strip(),
+                    "Expected nonempty ci:review command")
+            pm = "pnpm" if Path("pnpm-lock.yaml").exists() else "yarn" if Path("yarn.lock").exists() else "npm"
+            project_review = pm + " run ci:review"
+    files[".githooks/pre-commit"] = template("hooks/pre-commit").replace(
+        "@PROJECT_REVIEW@", project_review
+    ).rstrip() + "\n"
     files[".githooks/lib/review.py"] = template("hooks/review.py")+"\n"
 if args.changelog:
     for name in ("post-merge","changelog.mjs"):

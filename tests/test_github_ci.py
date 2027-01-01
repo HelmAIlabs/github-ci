@@ -102,7 +102,8 @@ class Generator(unittest.TestCase):
         }}))
         args = ("--workflows", "--require", "TOKEN", "--staging", "dev_ci",
                 "--verify-push", "develop", "--push-path", "server/**",
-                "--strict-deploy", "--config-check", "--deploy-name", "release")
+                "--strict-deploy", "--config-check", "--deploy-name", "release",
+                "--concurrency-prefix", "cloudflare-deploy")
         self.generate(*args, "--auto-deploy-var", "x || true", success=False,
                       error="Invalid deployment variable")
         self.generate(*args, "--auto-deploy-var", "AUTO_DEPLOY", "--apply")
@@ -114,6 +115,7 @@ class Generator(unittest.TestCase):
             self.assertIn('paths: ["server/**"]', text)
         self.assertIn("vars.AUTO_DEPLOY == 'true'", deploy)
         self.assertIn("name: release", deploy)
+        self.assertIn("group: cloudflare-deploy-", deploy)
         self.assertIn("\nconcurrency:\n", deploy)
         self.assertIn("deployment: false", config)
         self.assertIn("workflow_dispatch' && needs.verify.result", deploy)
@@ -869,7 +871,12 @@ class Generator(unittest.TestCase):
         self.assertIn("REVIEW_MODE=staged", pre_commit.read_text())
         self.assertIn('"${python[@]}" -I .githooks/lib/review.py', pre_commit.read_text())
         self.assertIn("python=(py -3)", pre_commit.read_text())
-        self.assertIn("pnpm run ci:review", pre_commit.read_text())
+        self.assertNotIn("exec pnpm run ci:review", pre_commit.read_text())
+        (self.root / "pnpm-lock.yaml").touch()
+        (self.root / "package.json").write_text(json.dumps({"scripts": {"ci:review": "check"}}))
+        self.generate("--code-review", "--upgrade", "--apply")
+        hook = pre_commit.read_text()
+        self.assertLess(hook.index(".githooks/lib/review.py"), hook.index("pnpm run ci:review"))
         review_script = self.root / ".githooks/lib/review.py"
         self.assertTrue(review_script.is_file())
         self.assertTrue(review_script.stat().st_mode & 0o111)
@@ -938,7 +945,7 @@ class Generator(unittest.TestCase):
     def test_unreadable_review_inputs_block_commit(self):
         self.generate("--code-review", "--apply")
         (self.root / "package.json").write_text("{")
-        self.command(".githooks/pre-commit", success=False, error="valid package.json")
+        self.generate("--code-review", success=False, error="valid package.json")
         (self.root / "package.json").write_text("{}")
         (self.root / "asset").write_bytes(b"\x00example")
         self.command("git", "add", "asset")
@@ -946,9 +953,30 @@ class Generator(unittest.TestCase):
         with patch.dict(os.environ, REVIEW_EXCLUDE_PATHS="asset"):
             self.command(".githooks/pre-commit")
         (self.root / "package.json").write_text(json.dumps({"scripts": {"ci:review": "true"}}))
-        self.command(".githooks/pre-commit", success=False, error="stage changes")
+        self.command(".githooks/pre-commit", success=False, error="binary changes")
         self.command("git", "add", "package.json")
         self.command(".githooks/pre-commit", success=False, error="binary changes")
+
+    def test_review_rejects_private_env_before_codex(self):
+        self.generate("--code-review", "--apply")
+        for name in [".env", ".env.local", ".env.github.staging.local", ".env.github.prod.local",
+                     ".dev.vars.staging", ".dev.vars.production", "private.pem"]:
+            (self.root / name).write_text("fixture-only")
+            self.command("git", "add", "-f", name)
+            self.command(".githooks/pre-commit", success=False, error="unstage local configuration")
+            self.command("git", "rm", "--cached", name)
+
+    def test_private_deletion_is_not_sent_for_review(self):
+        self.generate("--code-review", "--apply")
+        (self.root / ".dev.vars.staging").write_text("fixture")
+        self.command("git", "add", "-f", ".dev.vars.staging")
+        self.command("git", "commit", "-m", "fixture")
+        self.command("git", "rm", ".dev.vars.staging")
+        with patch.dict(os.environ, GIT_LITERAL_PATHSPECS="1"):
+            self.assertIn("no reviewable", self.command(".githooks/pre-commit"))
+        (self.root / "moved.txt").write_text("fixture")
+        self.command("git", "add", "moved.txt")
+        self.command(".githooks/pre-commit", success=False, error="private deletions separately")
 
     def test_review_diff_ignores_text_conversion(self):
         import runpy
