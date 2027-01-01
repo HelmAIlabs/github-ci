@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 
 assets = Path(__file__).resolve().parents[1] / "assets"
 VERIFY_REF = "48f99e8933781d68f3b6765565b86c80406ed2c8"
@@ -575,6 +576,24 @@ if args.env_sync:
         config["schema"] = schema_path
     files[".github/env-sync.json"]=json.dumps(config,indent=2)+"\n"
 
+def executable(path):
+    return path.name in ("pre-commit", "pre-push", "post-merge", "install", "sync.sh", "review.py")
+
+
+def replace_managed(path, content):
+    # Publish only complete files, without modifying other hard links.
+    mode = 0o755 if executable(path) else path.stat().st_mode & 0o777
+    out = tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf-8")
+    temporary = Path(out.name)
+    try:
+        with out:
+            out.write(content)
+        temporary.chmod(mode)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 pending=[]
 conflicts=[]
 updates=[]
@@ -583,7 +602,8 @@ for name, content in files.items():
     require(not any(p.is_symlink() for p in (path,*path.parents)), "Unsafe symlink "+name)
     if path.exists():
         require(path.is_file(), "Expected regular file "+name)
-        if path.read_text()!=content:
+        missing_exec = os.name == "posix" and executable(path) and not path.stat().st_mode & 0o100
+        if path.read_text()!=content or missing_exec:
             if args.upgrade:
                 updates.append(path)
             else:
@@ -601,13 +621,12 @@ require(
     + ", ".join(conflicts),
 )
 if args.apply:
-    for path in [*pending, *updates]:
+    for path in pending:
         path.parent.mkdir(parents=True,exist_ok=True)
-        if path in pending:
-            with path.open("x") as out:
-                out.write(files[str(path)])
-        else:
-            path.write_text(files[str(path)], encoding="utf-8")
-        if path.name in ("pre-commit","pre-push","post-merge","install","sync.sh","review.py"):
+        with path.open("x", encoding="utf-8") as out:
+            out.write(files[str(path)])
+        if executable(path):
             path.chmod(0o755)
+    for path in updates:
+        replace_managed(path, files[str(path)])
 print("Generated" if args.apply else "Preview",len(pending)+len(updates),"files for",repo)

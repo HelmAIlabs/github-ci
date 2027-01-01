@@ -122,3 +122,5 @@ github-ci 默认不生成 SEO 监控 workflow。已接入中央 SEO Onsite 的�
 在仓库根目录运行 `npm test` 和 `npm run build:ci`。将 actionlint 加入 PATH 可同时校验生成的三组工作流。测试仅使用临时 Git 仓库，不向 GitHub 推送或写入环境。
 
 已启用同步的 pre-push 在依赖缺失时会阻止推送。升级已有项目时，先用 `--upgrade` 预览生成差异，确认保留项目检查，再执行 `--upgrade --apply` 并重新运行 .githooks/install。
+
+默认提交审查静默等待，每个差异块保留前后各 12 行上下文。可用 `CODE_REVIEW_TIMEOUT_SECONDS` 设置 Codex 执行时限（整数秒，默认 180，范围 1–3600）。超时会阻止提交，POSIX 系统同时终止该审查进程组。自定义 `ci:review` 自行管理超时。

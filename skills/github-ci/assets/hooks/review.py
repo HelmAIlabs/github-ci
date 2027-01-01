@@ -6,6 +6,7 @@ import json
 import os
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -84,7 +85,7 @@ def staged_diff(root: Path, pathspecs: list[str]) -> str:
         "diff",
         "--cached",
         "--no-ext-diff",
-        "--unified=80",
+        "--unified=12",
         "--",
         *pathspecs,
         cwd=root,
@@ -319,6 +320,49 @@ def finish_with_error(
     return 1
 
 
+def run_review(command, prompt, cwd, timeout):
+    previous = {}
+    ready = False
+    cancelled = None
+
+    def cancel(signum, frame):
+        nonlocal cancelled
+        # Defer cancellation until Popen has returned a usable process ID.
+        cancelled = signum
+        if ready:
+            raise SystemExit(128 + signum)
+
+    try:
+        if os.name == "posix":
+            for sig in (signal.SIGTERM, signal.SIGHUP):
+                previous[sig] = signal.signal(sig, cancel)
+        with subprocess.Popen(
+            command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True, start_new_session=os.name == "posix",
+        ) as child:
+            try:
+                ready = True
+                if cancelled:
+                    raise SystemExit(128 + cancelled)
+                stdout, stderr = child.communicate(prompt, timeout=timeout)
+                return subprocess.CompletedProcess(command, child.returncode, stdout, stderr)
+            except BaseException:
+                ready = False
+                try:
+                    if os.name == "posix":
+                        os.killpg(child.pid, signal.SIGKILL)
+                    else:
+                        child.kill()
+                except ProcessLookupError:
+                    pass
+                raise
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+        if cancelled:
+            raise SystemExit(128 + cancelled)
+
+
 def main() -> int:
     started = time.monotonic()
     root = Path(
@@ -394,9 +438,17 @@ def main() -> int:
         schema_file = tmp / "schema.json"
         output_file = tmp / "result.json"
         schema_file.write_text(json.dumps(SCHEMA), encoding="utf-8")
-        print("Running Codex code review...", flush=True)
         try:
-            process = subprocess.run(
+            timeout = int(os.environ.get("CODE_REVIEW_TIMEOUT_SECONDS", "180"))
+            if not 1 <= timeout <= 3600:
+                raise ValueError
+        except ValueError:
+            return finish_with_error(
+                root, started, "CODE_REVIEW_TIMEOUT_SECONDS must be 1..3600.",
+                included_files, excluded, excluded_files,
+            )
+        try:
+            process = run_review(
                 [
                     codex,
                     "exec",
@@ -418,18 +470,15 @@ def main() -> int:
                     str(output_file),
                     "-",
                 ],
-                input=build_prompt(diff),
-                text=True,
-                capture_output=True,
+                prompt=build_prompt(diff),
                 cwd=tmp,
-                check=False,
-                timeout=180,
+                timeout=timeout,
             )
         except subprocess.TimeoutExpired:
             return finish_with_error(
                 root,
                 started,
-                "Code review blocked: codex exec timed out after 180s.",
+                f"Code review blocked: codex exec timed out after {timeout}s.",
                 included_files,
                 excluded,
                 excluded_files,

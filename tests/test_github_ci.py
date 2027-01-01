@@ -773,6 +773,24 @@ class Generator(unittest.TestCase):
         )
         self.assertIn("  checks:\n", verify.read_text())
 
+    @unittest.skipUnless(os.name == "posix", "requires Unix file modes")
+    def test_upgrade_repairs_hook_mode_without_changing_hard_links(self):
+        self.generate("--code-review", "--apply")
+        hook = self.root / ".githooks/pre-commit"
+        original = hook.read_bytes()
+        hook.chmod(0o644)
+        backup = self.root / "backup"
+        os.link(hook, backup)
+        self.generate("--code-review", "--apply", success=False, error="Managed files differ")
+        args = ("--code-review", "--upgrade")
+        self.assertIn("update .githooks/pre-commit", self.generate(*args))
+        self.assertFalse(hook.stat().st_mode & 0o100)
+        self.generate(*args, "--apply")
+        self.assertTrue(hook.stat().st_mode & 0o100)
+        self.assertEqual(original, hook.read_bytes())
+        self.assertFalse(backup.stat().st_mode & 0o100)
+        self.assertIn("Preview 0 files", self.generate(*args))
+
     def test_code_review_generates_pre_commit_hook(self):
         (self.root / "package.json").write_text(
             json.dumps(
@@ -794,6 +812,67 @@ class Generator(unittest.TestCase):
         review_script = self.root / ".githooks/lib/review.py"
         self.assertTrue(review_script.is_file())
         self.assertTrue(review_script.stat().st_mode & 0o111)
+
+    @unittest.skipUnless(os.name == "posix", "requires process groups")
+    def test_review_external_cancellation(self):
+        import signal
+        import time
+        import fcntl
+        review = ROOT / "skills/github-ci/assets/hooks/review.py"
+        stub = (
+            "import fcntl, time, pathlib; "
+            "lock = open('lock', 'w'); fcntl.flock(lock, fcntl.LOCK_EX); "
+            "pathlib.Path('ready').touch(); time.sleep(8)"
+        )
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(sig=sig), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                script = (
+                    f"import runpy,sys; runpy.run_path({str(review)!r})['run_review']"
+                    f"([sys.executable, '-c', {stub!r}], '', '.', 15)"
+                )
+                with subprocess.Popen([sys.executable, "-c", script], cwd=root,
+                                      start_new_session=True) as proc:
+                    try:
+                        deadline = time.monotonic() + 4
+                        while not (root / "ready").exists():
+                            self.assertLess(time.monotonic(), deadline)
+                            time.sleep(0.02)
+                        os.killpg(proc.pid, sig)
+                        self.assertEqual(proc.wait(timeout=3), 128 + sig)
+                        with (root / "lock").open() as lock:
+                            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    finally:
+                        if proc.poll() is None:
+                            proc.kill()
+
+    @unittest.skipUnless(os.name == "posix", "requires process groups")
+    def test_review_timeout_stops_descendants(self):
+        (self.root / "staged.txt").write_text("review me")
+        self.command("git", "add", "staged.txt")
+        stub = self.root / "codex"
+        import fcntl
+        stub.write_text(
+            "#!/usr/bin/env python3\n"
+            "import fcntl, os, time\n"
+            "if os.fork() == 0:\n"
+            "    lock = open(os.environ['LOCK_FILE'], 'w')\n"
+            "    fcntl.flock(lock, fcntl.LOCK_EX)\n"
+            "time.sleep(10)\n"
+        )
+        lock_file = self.root / "child.lock"
+        stub.chmod(0o755)
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "skills/github-ci/assets/hooks/review.py")],
+            cwd=self.root, text=True, capture_output=True, timeout=5,
+            env=dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}",
+                     CODE_REVIEW_TIMEOUT_SECONDS="1", LOCK_FILE=str(lock_file)),
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("timed out after 1s", result.stderr)
+        self.assertNotIn("Running Codex", result.stdout)
+        with lock_file.open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def test_bundled_review_blocks_and_passes(self):
         (self.root / "staged.txt").write_text("BUG\n")

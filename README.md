@@ -99,3 +99,5 @@ generated workflow validation enabled.
 侧准备并授权，站点在平台后台或 MCP 登记，报告由平台每天采集；网站仓库无需
 新增 cron、旧版监控 workflow 或 Google 凭据。生产发布通知是在现有 Deploy
 成功之后追加的可选步骤，不是独立流程。
+
+默认提交审查静默等待，每个差异块保留前后各 12 行上下文。可用 `CODE_REVIEW_TIMEOUT_SECONDS` 设置 Codex 执行时限（整数秒，默认 180，范围 1–3600）。超时会阻止提交，POSIX 系统同时终止该审查进程组。自定义 `ci:review` 自行管理超时。
