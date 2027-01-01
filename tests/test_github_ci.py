@@ -114,6 +114,8 @@ class Generator(unittest.TestCase):
             self.assertIn('paths: ["server/**"]', text)
         self.assertIn("vars.AUTO_DEPLOY == 'true'", deploy)
         self.assertIn("name: release", deploy)
+        self.assertIn("\nconcurrency:\n", deploy)
+        self.assertIn("deployment: false", config)
         self.assertIn("workflow_dispatch' && needs.verify.result", deploy)
         self.assertIn("npm run ci:config", config)
         self.assertNotIn("ci:deploy", config)
@@ -121,6 +123,28 @@ class Generator(unittest.TestCase):
         self.assertNotIn("secrets.OPTIONAL", config.split("Validate configuration")[0])
         self.assertIn("secrets.OPTIONAL", config.split("Validate configuration")[1])
         self.assertNotIn("secrets.", verify)
+
+    def test_project_staging_migration(self):
+        hooks = self.root / ".githooks"
+        hooks.mkdir()
+        for name in ("pre-push", "project-checks"):
+            (hooks / name).write_text("original")
+        path = self.root / ".github/env-sync.json"
+        path.parent.mkdir()
+        original = {"repo": "demo/app", "enabled": True, "branches": {
+            name: {"environment": env, "envFile": f".env.github.{env}.local"}
+            for name, env in (("main", "prod"), ("develop", "staging"))
+        }}
+        path.write_text(json.dumps(original))
+        args = ("--project-env-sync", "--staging", "dev_ci", "--upgrade")
+        self.generate(*args)
+        self.assertEqual(json.loads(path.read_text()), original)
+        self.generate(*args, "--apply")
+        new = json.loads(path.read_text())
+        self.assertEqual(new["branches"], {"main": original["branches"]["main"],
+                                           "dev_ci": original["branches"]["develop"]})
+        self.assertEqual((hooks / "pre-push").read_text(), "original")
+        self.assertIn("Preview 0 files", self.generate(*args))
 
     def test_merge(self):
         self.generate("--changelog")
@@ -835,7 +859,8 @@ class Generator(unittest.TestCase):
         self.assertTrue(pre_commit.is_file())
         self.assertTrue(pre_commit.stat().st_mode & 0o111)
         self.assertIn("REVIEW_MODE=staged", pre_commit.read_text())
-        self.assertIn("python3 .githooks/lib/review.py", pre_commit.read_text())
+        self.assertIn('"${python[@]}" .githooks/lib/review.py', pre_commit.read_text())
+        self.assertIn("python=(py -3)", pre_commit.read_text())
         self.assertIn("pnpm run ci:review", pre_commit.read_text())
         review_script = self.root / ".githooks/lib/review.py"
         self.assertTrue(review_script.is_file())
@@ -852,7 +877,7 @@ class Generator(unittest.TestCase):
             "lock = open('lock', 'w'); fcntl.flock(lock, fcntl.LOCK_EX); "
             "pathlib.Path('ready').touch(); time.sleep(8)"
         )
-        for sig in (signal.SIGTERM, signal.SIGHUP):
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
             with self.subTest(sig=sig), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 script = (

@@ -193,8 +193,15 @@ export function update(before, after, cwd = process.cwd()) {
     let ancestor = false;
     try {
       ancestor = git("merge-base", m[1], after) === m[1];
-    } catch {
-      // A shallow clone may not contain commits referenced by older entries.
+    } catch (error) {
+      if (git("rev-parse", "--is-shallow-repository") !== "true" ||
+          git("rev-list", "--ignore-missing", "-1", m[1] + "^{commit}"))
+        throw error;
+      // A marker already recorded in the previous main tree predates this merge.
+      if (git("merge-base", before, after) !== before ||
+          !git("show", before + ":CHANGELOG.md").split("\n").includes(m[0]))
+        throw Error("Cannot order changelog entries. Fetch full history and retry.");
+      ancestor = true;
     }
     if (ancestor) {
       index = m.index;

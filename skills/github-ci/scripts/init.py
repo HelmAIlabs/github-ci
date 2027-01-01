@@ -125,6 +125,7 @@ parser.add_argument(
     "--manifest",
     help="Use .github/config-sync.json for manifest-driven deployment",
 )
+parser.add_argument("--project-env-sync", action="store_true", help="Map staging for an existing project-owned push hook")
 parser.add_argument("--verify-push", help="Extra branch for standalone Verify pushes")
 parser.add_argument("--push-path", action="append", default=[], help="Restrict push triggers to matching paths")
 parser.add_argument("--auto-deploy-var", help="Require this repository variable to equal true for push deployments")
@@ -439,6 +440,8 @@ def workflows():
     manual = "github.event_name == 'workflow_dispatch'"
     if args.strict_deploy:
         manual = "(" + manual + " && " + passed + ")"
+    else:
+        manual = "(" + manual + " && needs.config.result == 'success')"
     parallel_jobs = ""
     if args.parallel_verify:
         parallel_groups = []
@@ -499,6 +502,7 @@ def workflows():
             refs = " || ".join("github.ref == 'refs/heads/" + b + "'" for b in pushes)
             trigger += " || (github.event_name == 'push' && (" + refs + "))"
         body = template("deploy.yml").split("    runs-on: ", 1)[1]
+        body = body.replace("    steps:\n", "    concurrency:\n      group: deploy-${{ github.ref }}\n      cancel-in-progress: false\n    steps:\n")
         result = (caller + "\n  deploy:\n    needs: verify\n    if: >-\n      (" +
                   guard + ") && (" + trigger + ")\n    runs-on: " + body)
         for key, value in replacements.items():
@@ -547,7 +551,7 @@ require(
     "--verify-script and --parallel-verify are mutually exclusive",
 )
 require(
-    args.workflows or args.shared or args.changelog or args.env_sync or args.code_review,
+    args.workflows or args.shared or args.changelog or args.env_sync or args.code_review or args.project_env_sync,
     "Select an explicit mode: --shared (one ci.yml) or --workflows "
     "(verify.yml + config.yml + deploy.yml). For bare $github-ci, confirm the mode first.",
 )
@@ -571,6 +575,25 @@ if args.code_review:
 if args.changelog:
     for name in ("post-merge","changelog.mjs"):
         files[".githooks/"+name] = template("hooks/"+name).replace("REPO_SLUG",repo)+"\n"
+if args.project_env_sync:
+    require(not args.env_sync and args.staging, "Project sync requires --staging without --env-sync")
+    require(Path(".githooks/project-checks").is_file() and Path(".githooks/pre-push").is_file(),
+            "Existing project push checks required")
+    path = Path(".github/env-sync.json")
+    require(not path.is_symlink() and not path.parent.is_symlink() and path.is_file(),
+            "Expected existing project sync mapping")
+    mapping = json.loads(path.read_text())
+    require(mapping.get("repo") == repo and set(mapping) == {"enabled", "repo", "branches"},
+            "Unexpected project sync configuration")
+    branches = mapping["branches"]
+    require(isinstance(branches, dict) and len(branches) == 2 and
+            branches.get("main", {}).get("environment") == "prod",
+            "Expected production on main and one staging branch")
+    stage = next(key for key in branches if key != "main")
+    require(branches[stage].get("environment") == "staging", "Expected staging mapping")
+    mapping["branches"] = {args.staging: branches[stage], "main": branches["main"]}
+    files[str(path)] = json.dumps(mapping, indent=2) + "\n"
+
 if args.env_sync:
     fields = schema()
     github_target = (

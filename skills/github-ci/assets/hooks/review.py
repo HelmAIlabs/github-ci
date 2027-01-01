@@ -334,11 +334,11 @@ def run_review(command, prompt, cwd, timeout):
 
     try:
         if os.name == "posix":
-            for sig in (signal.SIGTERM, signal.SIGHUP):
+            for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
                 previous[sig] = signal.signal(sig, cancel)
         with subprocess.Popen(
             command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True, start_new_session=os.name == "posix",
+            stderr=subprocess.PIPE, encoding="utf-8", errors="replace", start_new_session=os.name == "posix",
         ) as child:
             try:
                 ready = True

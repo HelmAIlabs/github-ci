@@ -66,7 +66,7 @@ test("fast-forward, merge, reverse delivery, duplicate and log-only pushes", (t)
   assert.throws(() => update("--all", last, cwd));
 });
 
-test("shallow clones skip unavailable historical markers", (t) => {
+test("shallow clones insert above markers in the previous tree", (t) => {
   const base = mkdtempSync(join(tmpdir(), "changelog-shallow-"));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const source = join(base, "source");
@@ -98,6 +98,8 @@ test("shallow clones skip unavailable historical markers", (t) => {
   shallowGit("merge", "--ff-only", "-q", "topic");
   const after = shallowGit("rev-parse", "HEAD");
   assert.equal(update(shallowGit("rev-parse", "HEAD~1"), after, shallow), true);
+  const log = readFileSync(join(shallow, "CHANGELOG.md"), "utf8");
+  assert.ok(log.indexOf(after) < log.indexOf(delivered));
   assert.match(
     readFileSync(join(shallow, "CHANGELOG.md"), "utf8"),
     /shallow merge/,

@@ -42,13 +42,13 @@ description: 初始化、检查或升级 GitHub Actions；支持共享单 ci.yml
 
 在目标仓库根目录运行 `python3 "$S/scripts/init.py" --shared` 预览，按请求追加 `--apply`。只有一个 .github/workflows/ci.yml。也可把生成的文件直接放进基础项目模板，所有账号共用同一份，无需替换仓库名。模板项目需要唯一的 npm、pnpm 或 Yarn 锁文件和 build 或 build:ci。组织需允许调用 HelmAIlabs/github-ci 及所用官方 Actions。PR、main 推送和手动触发均验证，不传递部署密钥。
 
-需要部署时使用 `--shared --deploy`。有 config-sync manifest 时由 manifest 路由字段并自动安装通用发布器；旧项目继续用 `--require APP_ORIGIN --require CLOUDFLARE_API_TOKEN` 和 `ci:deploy`。部署前必须验证成功。生产默认只允许 main 手动发布，`--staging develop` 开启 develop 推送到 staging，只有明确授权才加 `--auto-prod`。已有工作流先用 `--upgrade` 预览比较，确认后更新，不直接并行启用。
+需要部署时使用 `--shared --deploy`。有 config-sync manifest 时由 manifest 路由字段并自动安装通用发布器；旧项目继续用 `--require APP_ORIGIN --require CLOUDFLARE_API_TOKEN` 和 `ci:deploy`。部署前必须验证成功。生产默认只允许 main 手动发布，`--staging dev_ci` 开启 dev_ci 推送到 staging，只有明确授权才加 `--auto-prod`。已有工作流先用 `--upgrade` 预览比较，确认后更新，不直接并行启用。
 
 共享引用固定到审核过的提交。升级时审核公开仓库差异，更新 scripts/init.py 中 VERIFY_REF 和调用项目中的 SHA；项目侧托管文件变化使用 `--upgrade` 先预览、确认后写入。可用 Dependabot 的 github-actions 更新自动提 PR。不要传递 secrets: inherit。
 
 ## 独立工作流
 
-使用 python3 "$S/scripts/init.py" --workflows --require APP_ORIGIN --require CLOUDFLARE_API_TOKEN 预览。根据项目替换并重复 --require。需要测试环境自动发布时指定 --staging develop 或实际分支名。仅已授权生产自动发布时加 --auto-prod。默认 Node 24，可用 --node 指定。主分支为 main。检查完成后按请求加 --apply 写入。无公共仓库或跨仓库运行依赖。
+使用 python3 "$S/scripts/init.py" --workflows --require APP_ORIGIN --require CLOUDFLARE_API_TOKEN 预览。根据项目替换并重复 --require。需要测试环境自动发布时指定 --staging dev_ci 或实际分支名。仅已授权生产自动发布时加 --auto-prod。默认 Node 24，可用 --node 指定。主分支为 main。检查完成后按请求加 --apply 写入。无公共仓库或跨仓库运行依赖。
 
 需要让项目名成为唯一参数时，可用 `bash "$S/scripts/init-project.sh" <项目名或路径>`：自动定位 `~/Codex/<项目名>` 或当前目录，默认按 `--workflows --parallel-verify --staging dev_ci` 预览，在终端中确认后写入；非交互环境只输出预览，不得跳过确认。也可在项目名后追加 `init.py` 参数覆盖默认值。
 
@@ -126,3 +126,5 @@ github-ci 默认不生成 SEO 监控 workflow。已接入中央 SEO Onsite 的�
 默认提交审查静默等待，每个差异块保留前后各 12 行上下文。可用 `CODE_REVIEW_TIMEOUT_SECONDS` 设置 Codex 执行时限（整数秒，默认 180，范围 1–3600）。超时会阻止提交，POSIX 系统同时终止该审查进程组。自定义 `ci:review` 自行管理超时。
 
 独立工作流支持 `--strict-deploy` 强制手动部署也通过 Verify 和 Config，`--config-check` 在 Config 中调用只读 ci:config 并转发 schema 声明的可选密钥。用 `--auto-deploy-var AUTO_DEPLOY` 限制自动发布，`--verify-push develop` 增加验证分支，重复 `--push-path` 限制推送路径。`--deploy-name` 指定部署任务显示名。
+
+项目专用同步钩子使用 `--project-env-sync --staging dev_ci` 迁移已有 staging 映射，保留 main、环境文件与项目检查。禁止与 `--env-sync` 同时使用。

@@ -11,7 +11,7 @@
 旧项目部署可在仓库根目录预览：
 
 ```sh
-python3 ~/Codex/github-ci/skills/github-ci/scripts/init.py --shared --deploy --staging develop --require APP_ORIGIN --require CLOUDFLARE_API_TOKEN
+python3 ~/Codex/github-ci/skills/github-ci/scripts/init.py --shared --deploy --staging dev_ci --require APP_ORIGIN --require CLOUDFLARE_API_TOKEN
 ```
 
 按项目调整必填字段并确认后追加 `--apply`。已有入口不会被覆盖；升级已派生项目时可用 Dependabot 对 github-actions 依赖提出版本更新，合并后生效。
@@ -19,7 +19,7 @@ python3 ~/Codex/github-ci/skills/github-ci/scripts/init.py --shared --deploy --s
 配置驱动项目先提交 `.github/config-sync.json`，再运行：
 
 ```sh
-python3 ~/Codex/github-ci/skills/github-ci/scripts/init.py --shared --deploy --staging develop
+python3 ~/Codex/github-ci/skills/github-ci/scripts/init.py --shared --deploy --staging dev_ci
 ```
 
 ### 独立三工作流与一键入口
@@ -35,7 +35,7 @@ python3 ~/Codex/github-ci/skills/github-ci/scripts/init.py \
 - `--verify-script ci:verify`：显式指定完整验证脚本，适合 `check` 混入本地 E2E/Playwright 的项目；也可先提供 `ci:verify`。
 - `--code-review`：生成 `.githooks/pre-commit`、`.githooks/install` 与默认审查器 `.githooks/lib/review.py`。提交前设置 `REVIEW_MODE=staged`：项目有 `ci:review` 时优先使用，否则默认审查器调用已登录的 Codex CLI 审查暂存区 diff，报告写入 `docs/reviews/code-review-<timestamp>.md`，发现 medium/high/critical 问题或 `verdict=fail` 时阻止 commit。当前只做本地提交前门禁，不生成 CI review job；安装 hook 运行 `.githooks/install`。
 - 独立工作流的 Config 默认只接收必填字段，可与 Verify 并行运行。`--config-check` 额外执行项目的只读 `ci:config`，该步骤会接收 schema 声明的可选字段。请确保脚本只做校验，不写入远端。
-- `--strict-deploy` 要求手动发布也通过 Verify 和 Config。默认手动发布跳过 Verify，并由 Deploy 自行检查必填字段。
+- `--strict-deploy` 要求手动发布也通过 Verify 和 Config。默认手动发布跳过 Verify，仍要求 Config 成功。
 - `--auto-deploy-var AUTO_DEPLOY` 只在仓库变量为 `true` 时允许推送触发发布。生产自动发布仍须显式启用 `--auto-prod`。
 - `--verify-push develop` 增加单独验证的分支。可重复传入 `--push-path` 筛选 Verify 和 Deploy 的 push 事件。PR 不受该筛选影响。用 `--deploy-name` 保留外部工具依赖的部署任务名称。
 - 项目存在 `.github/config-sync.json` 时，会同时复制 `.github/github-ci/deploy.py` 和 `.github/github-ci/config_contract.py`，使用 manifest 驱动发布。

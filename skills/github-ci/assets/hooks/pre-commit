@@ -7,7 +7,11 @@ export REVIEW_MODE=staged
 export REVIEW_BASE_SHA=
 export REVIEW_HEAD_SHA=
 
-if python3 -c 'import json,sys; s=json.load(open("package.json")).get("scripts",{}); sys.exit(0 if "ci:review" in s else 1)' 2>/dev/null; then
+python=(python3)
+if [[ "${OS:-}" == Windows_NT ]] && command -v py >/dev/null; then
+  python=(py -3)
+fi
+if "${python[@]}" -c 'import json,sys; s=json.load(open("package.json")).get("scripts",{}); sys.exit(0 if "ci:review" in s else 1)' 2>/dev/null; then
   if [[ -f pnpm-lock.yaml ]]; then
     runner=(pnpm run ci:review)
   elif [[ -f yarn.lock ]]; then
@@ -16,7 +20,7 @@ if python3 -c 'import json,sys; s=json.load(open("package.json")).get("scripts",
     runner=(npm run ci:review)
   fi
 else
-  runner=(python3 .githooks/lib/review.py)
+  runner=("${python[@]}" .githooks/lib/review.py)
 fi
 
 exec "${runner[@]}"

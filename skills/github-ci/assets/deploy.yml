@@ -4,6 +4,9 @@ on:
 @PUSH@
 permissions:
   contents: read
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   verify:
 @VERIFY_IF@    uses: ./.github/workflows/verify.yml
@@ -18,9 +21,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: ${{ github.ref == 'refs/heads/main' && 'prod' || 'staging' }}
-    concurrency:
-      group: deploy-${{ github.ref }}
-      cancel-in-progress: false
     steps:
 @SETUP@
       - name: Deploy with project adapter

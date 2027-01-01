@@ -8,7 +8,9 @@ jobs:
   config:
     if: @GUARD@
     runs-on: ubuntu-latest
-    environment: ${{ github.ref == 'refs/heads/main' && 'prod' || 'staging' }}
+    environment:
+      deployment: false
+      name: ${{ github.ref == 'refs/heads/main' && 'prod' || 'staging' }}
     steps:
       - name: Check required settings
         env:
