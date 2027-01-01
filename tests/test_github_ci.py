@@ -94,6 +94,34 @@ class Generator(unittest.TestCase):
             "git@github.com:demo/app.git",
         )
 
+    def test_standalone_deployment_controls(self):
+        (self.root / "package-lock.json").touch()
+        (self.root / ".env.github.example").write_text("# [secrets]\nTOKEN=\nOPTIONAL=\n")
+        (self.root / "package.json").write_text(json.dumps({"scripts": {
+            "build": "build", "ci:deploy": "publish", "ci:config": "validate"
+        }}))
+        args = ("--workflows", "--require", "TOKEN", "--staging", "dev_ci",
+                "--verify-push", "develop", "--push-path", "server/**",
+                "--strict-deploy", "--config-check", "--deploy-name", "release")
+        self.generate(*args, "--auto-deploy-var", "x || true", success=False,
+                      error="Invalid deployment variable")
+        self.generate(*args, "--auto-deploy-var", "AUTO_DEPLOY", "--apply")
+        workflows = self.root / ".github/workflows"
+        verify, config, deploy = [(workflows / (name + ".yml")).read_text()
+                                  for name in ("verify", "config", "deploy")]
+        self.assertIn('branches: ["develop"]', verify)
+        for text in (deploy, verify):
+            self.assertIn('paths: ["server/**"]', text)
+        self.assertIn("vars.AUTO_DEPLOY == 'true'", deploy)
+        self.assertIn("name: release", deploy)
+        self.assertIn("workflow_dispatch' && needs.verify.result", deploy)
+        self.assertIn("npm run ci:config", config)
+        self.assertNotIn("ci:deploy", config)
+        self.assertIn("OPTIONAL: { required: false }", config)
+        self.assertNotIn("secrets.OPTIONAL", config.split("Validate configuration")[0])
+        self.assertIn("secrets.OPTIONAL", config.split("Validate configuration")[1])
+        self.assertNotIn("secrets.", verify)
+
     def test_merge(self):
         self.generate("--changelog")
         self.assertFalse((self.root / ".githooks").exists())

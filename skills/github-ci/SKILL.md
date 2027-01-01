@@ -13,7 +13,7 @@ description: 初始化、检查或升级 GitHub Actions；支持共享单 ci.yml
 - 任何写入前必须先运行不带 `--apply` 的预览并取得用户明确确认，之后才可加 `--apply`；不得跳过预览、伪造确认或自行覆盖已有文件。
 - 生成器报告 existing file、drift 或 conflict 时立即停止并报告；不得删除、重命名或覆盖已有文件绕过，必须先运行 `--upgrade` 预览、取得明确确认，再执行 `--upgrade --apply`。
 - 禁止使用 `git push --no-verify`、删除或禁用 `.githooks`、手写替代 hook 来跳过环境同步或推送检查。Hook 故障必须通过最新 `--env-sync` 生成文件和 `.githooks/install` 修复后重试。
-- 项目特定 build/deploy/review 逻辑只能放在 Skill 明确支持的 `package.json` scripts（`ci:verify`、`ci:deploy`、`ci:review`）或 `.github/config-sync.json` 中，不得通过修改标准 workflow 实现。
+- 项目特定 build/deploy/review 逻辑只能放在 Skill 明确支持的 `package.json` scripts（`ci:verify`、`ci:deploy`、`ci:config`、`ci:review`）或 `.github/config-sync.json` 中，不得通过修改标准 workflow 实现。
 
 ## 执行效率
 
@@ -124,3 +124,5 @@ github-ci 默认不生成 SEO 监控 workflow。已接入中央 SEO Onsite 的�
 已启用同步的 pre-push 在依赖缺失时会阻止推送。升级已有项目时，先用 `--upgrade` 预览生成差异，确认保留项目检查，再执行 `--upgrade --apply` 并重新运行 .githooks/install。
 
 默认提交审查静默等待，每个差异块保留前后各 12 行上下文。可用 `CODE_REVIEW_TIMEOUT_SECONDS` 设置 Codex 执行时限（整数秒，默认 180，范围 1–3600）。超时会阻止提交，POSIX 系统同时终止该审查进程组。自定义 `ci:review` 自行管理超时。
+
+独立工作流支持 `--strict-deploy` 强制手动部署也通过 Verify 和 Config，`--config-check` 在 Config 中调用只读 ci:config 并转发 schema 声明的可选密钥。用 `--auto-deploy-var AUTO_DEPLOY` 限制自动发布，`--verify-push develop` 增加验证分支，重复 `--push-path` 限制推送路径。`--deploy-name` 指定部署任务显示名。

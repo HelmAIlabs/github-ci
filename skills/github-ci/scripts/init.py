@@ -125,6 +125,12 @@ parser.add_argument(
     "--manifest",
     help="Use .github/config-sync.json for manifest-driven deployment",
 )
+parser.add_argument("--verify-push", help="Extra branch for standalone Verify pushes")
+parser.add_argument("--push-path", action="append", default=[], help="Restrict push triggers to matching paths")
+parser.add_argument("--auto-deploy-var", help="Require this repository variable to equal true for push deployments")
+parser.add_argument("--deploy-name", help="Display name of the deployment job")
+parser.add_argument("--strict-deploy", action="store_true", help="Also require Verify and Config on manual runs")
+parser.add_argument("--config-check", action="store_true", help="Run read-only ci:config in Config")
 args = parser.parse_args()
 if args.mode_name == "shared":
     args.shared = True
@@ -401,7 +407,7 @@ def workflows():
     required_secrets = [
         key
         for key in fields
-        if fields[key] == "secrets" and key in required
+        if fields[key] == "secrets" and (key in required or args.config_check)
     ]
     config_secret_declaration = ""
     config_secret_mapping = ""
@@ -422,6 +428,17 @@ def workflows():
             )
             + "\n"
         )
+    paths = "\n    paths: " + json.dumps(args.push_path) if args.push_path else ""
+    verify_push = ""
+    if args.verify_push:
+        verify_push = "  push:\n    branches: " + json.dumps([args.verify_push]) + paths + "\n"
+    push_guard = ""
+    if args.auto_deploy_var:
+        push_guard = "vars." + args.auto_deploy_var + " == 'true' && "
+    passed = "needs.verify.result == 'success' && needs.config.result == 'success'"
+    manual = "github.event_name == 'workflow_dispatch'"
+    if args.strict_deploy:
+        manual = "(" + manual + " && " + passed + ")"
     parallel_jobs = ""
     if args.parallel_verify:
         parallel_groups = []
@@ -444,15 +461,27 @@ def workflows():
             )
             job_blocks.append("\n".join(lines))
         parallel_jobs = "\n\n".join(job_blocks)
+    def env_block(keys):
+        return "\n".join(
+            "          " + key + ": ${{ " +
+            ("vars" if fields[key] == "variables" else "secrets") + "." + key + " }}"
+            for key in keys
+        )
+
     replacements = {
+        "VERIFY_PUSH": verify_push,
+        "VERIFY_IF": "" if args.strict_deploy else "    if: github.event_name == 'push'\n",
+        "DEPLOY_NAME": "    name: " + args.deploy_name + "\n" if args.deploy_name else "",
+        "DEPLOY_GATE": "(" + manual + " ||\n       (github.event_name == 'push' && !github.event.deleted && " + push_guard + passed + "))",
         "JOBS": parallel_jobs,
         "SETUP":SETUP,
         "NODE":str(args.node),
         "INSTALL":"\n".join("      - run: "+cmd for cmd in install),
         "CHECKS":"\n".join("      - run: "+pm+" run "+key for key in checks),
         "PM":pm,"GUARD":guard,
-        "PUSH": "  push:\n    branches: "+json.dumps(pushes) if pushes else "",
-        "ENV":"\n".join("          "+k+": ${{ "+("vars" if v=="variables" else "secrets")+"."+k+" }}" for k,v in fields.items()),
+        "PUSH": "  push:\n    branches: "+json.dumps(pushes) + paths if pushes else "",
+        "ENV": env_block(fields),
+        "REQUIRED_ENV": env_block(required),
         "REQUIRED":" ".join(required),
         "DEPLOY": (
             f'python3 .github/github-ci/deploy.py --manifest {manifest_file} '
@@ -483,11 +512,26 @@ def workflows():
             else name
         )
         result=template(source_name)
+        if name == "config.yml" and args.config_check:
+            require("ci:config" in scripts, "--config-check requires project ci:config")
+            result = result.replace("    steps:\n", "    steps:\n@SETUP@\n")
+            result += "\n" + template("config-check.yml")
+
         for key,value in replacements.items():
             result=result.replace("@"+key+"@",value)
         files[".github/workflows/"+name]=result+"\n"
 
 
+require(args.workflows or not any((args.verify_push, args.push_path, args.auto_deploy_var,
+        args.deploy_name, args.strict_deploy, args.config_check)), "Deployment options require --workflows")
+if args.verify_push is not None:
+    require(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_./-]*", args.verify_push), "Invalid Verify branch")
+    git("check-ref-format", "refs/heads/" + args.verify_push)
+if args.deploy_name is not None:
+    require(re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", args.deploy_name), "Invalid deploy name")
+if args.auto_deploy_var is not None:
+    require(re.fullmatch(r"[A-Z_][A-Z0-9_]*", args.auto_deploy_var), "Invalid deployment variable")
+require(all(re.fullmatch(r"[A-Za-z0-9_.*/-]+", item) for item in args.push_path), "Invalid push path")
 require(not args.deploy or args.shared, "--deploy requires --shared")
 require(not args.auto_prod or args.workflows or args.deploy, "--auto-prod requires deployment")
 require(

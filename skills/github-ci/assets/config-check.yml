@@ -1,0 +1,5 @@
+      - name: Validate configuration with project adapter
+        env:
+          DEPLOY_ENV: ${{ github.ref == 'refs/heads/main' && 'prod' || 'staging' }}
+@ENV@
+        run: @PM@ run ci:config

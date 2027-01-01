@@ -6,17 +6,15 @@ permissions:
   contents: read
 jobs:
   verify:
-    if: github.event_name == 'push'
-    uses: ./.github/workflows/verify.yml
+@VERIFY_IF@    uses: ./.github/workflows/verify.yml
   config:
     uses: ./.github/workflows/config.yml
 @CONFIG_SECRETS@
   deploy:
-    needs: [verify, config]
+@DEPLOY_NAME@    needs: [verify, config]
     if: >-
       !cancelled() && (@GUARD@) &&
-      (github.event_name == 'workflow_dispatch' ||
-       (needs.verify.result == 'success' && needs.config.result == 'success'))
+      @DEPLOY_GATE@
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: ${{ github.ref == 'refs/heads/main' && 'prod' || 'staging' }}

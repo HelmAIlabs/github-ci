@@ -12,7 +12,7 @@ jobs:
     steps:
       - name: Check required settings
         env:
-@ENV@
+@REQUIRED_ENV@
         shell: bash
         run: |
           missing=0

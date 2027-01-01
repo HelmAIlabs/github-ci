@@ -1,6 +1,6 @@
 name: Verify
 on:
-  pull_request:
+@VERIFY_PUSH@  pull_request:
   workflow_dispatch:
   workflow_call:
 permissions:
