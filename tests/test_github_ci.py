@@ -457,7 +457,7 @@ class Generator(unittest.TestCase):
                 deploy,
             )
             self.assertIn(
-                "  config:\n    uses: ./.github/workflows/config.yml",
+                "  config:\n    if: github.event_name != 'push' || !github.event.deleted\n    uses: ./.github/workflows/config.yml",
                 deploy,
             )
             self.assertEqual("  push:" in deploy, bool(options))

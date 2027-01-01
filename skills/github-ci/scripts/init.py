@@ -490,7 +490,8 @@ def workflows():
         "RELEASE_ENV": ("${{ github.ref == 'refs/heads/main' && 'prod' || 'staging' }}"
                         if args.shared else "${{ needs.config.outputs.environment }}"),
         "VERIFY_PUSH": verify_push,
-        "VERIFY_IF": "" if args.strict_deploy else "    if: github.event_name == 'push'\n",
+        "VERIFY_IF": ("    if: github.event_name != 'push' || !github.event.deleted\n"
+                      if args.strict_deploy else "    if: github.event_name == 'push' && !github.event.deleted\n"),
         "DEPLOY_NAME": "    name: " + args.deploy_name + "\n" if args.deploy_name else "",
         "DEPLOY_GATE": "(" + manual + " ||\n       (github.event_name == 'push' && !github.event.deleted && " + push_guard + passed + "))",
         "JOBS": parallel_jobs,

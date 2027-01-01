@@ -11,6 +11,7 @@ jobs:
   verify:
 @VERIFY_IF@    uses: ./.github/workflows/verify.yml
   config:
+    if: github.event_name != 'push' || !github.event.deleted
     uses: ./.github/workflows/config.yml
 @CONFIG_SECRETS@
   deploy:

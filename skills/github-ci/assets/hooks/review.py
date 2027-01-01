@@ -84,11 +84,22 @@ def review_pathspecs(excluded: list[str]) -> list[str]:
     return pathspecs
 
 
-def staged_diff(root: Path, pathspecs: list[str]) -> str:
+def review_base(root: Path) -> str:
+    ref = subprocess.run(["git", "rev-parse", "--verify", "--quiet", "HEAD"],
+                         cwd=root, capture_output=True, text=True)
+    if ref.returncode == 1:
+        return subprocess.check_output(
+            ["git", "hash-object", "-t", "tree", "--stdin"], input=b"", cwd=root
+        ).decode("ascii").strip()
+    ref.check_returncode()
+    return ref.stdout.strip()
+
+
+def staged_diff(root: Path, pathspecs: list[str], *trees: str) -> str:
     return git(
         "diff",
-        "--cached",
-        "--unified=12",
+        "--unified=12", "--no-renames",
+        *(trees or ("--cached",)),
         "--",
         *pathspecs,
         cwd=root,
@@ -172,6 +183,7 @@ def write_report(
     excluded: list[str],
     excluded_files: list[str],
     result: dict | None = None,
+    reviewed_base: str | None = None,
     error: str | None = None,
 ) -> Path | None:
     configured = os.environ.get("CODE_REVIEW_REPORT_DIR")
@@ -199,7 +211,7 @@ def write_report(
             except FileExistsError:
                 suffix += 1
         try:
-            head = git("rev-parse", "HEAD", cwd=root).strip()
+            head = reviewed_base or git("rev-parse", "HEAD", cwd=root).strip()
         except RuntimeError:
             head = "unborn"
         try:
@@ -223,7 +235,7 @@ def write_report(
             f"- Output file: `{safe_text(output_path)}`",
             "- Included scope: "
             + (
-                ", ".join(f"`{safe_text(name)}`" for name in included_files)
+                ", ".join(f"`{json.dumps(name, ensure_ascii=False)}`" for name in included_files)
                 or "无"
             ),
             "- Excluded scope: "
@@ -233,7 +245,7 @@ def write_report(
             ),
             "- Unreviewed staged files: "
             + (
-                ", ".join(f"`{safe_text(name)}`" for name in excluded_files)
+                ", ".join(f"`{json.dumps(name, ensure_ascii=False)}`" for name in excluded_files)
                 or "无"
             ),
             "",
@@ -406,30 +418,22 @@ def main() -> int:
     os.chdir(root)
     excluded = excluded_paths()
     pathspecs = review_pathspecs(excluded)
+    base = review_base(root)
     tree_before = git("write-tree", cwd=root).strip()
-    included_files = [
-        line
-        for line in git(
-            "diff",
-            "--cached",
-            "--name-only",
-            "--",
-            *pathspecs,
-            cwd=root,
-        ).splitlines()
-        if line.strip()
-    ]
-    all_files = [
-        line
-        for line in git(
-            "diff", "--cached", "--name-only", cwd=root
-        ).splitlines()
-        if line.strip()
-    ]
-    excluded_files = [
-        name for name in all_files if name not in included_files
-    ]
-    stats = git("diff", "--cached", "--numstat", "-z", "--no-renames",
+    trees = (base, tree_before)
+
+    def snapshot_changed():
+        return (git("write-tree", cwd=root).strip() != tree_before or
+                review_base(root) != base)
+
+    def names(paths):
+        raw = git("diff", "--name-only", "-z", "--no-renames", *trees, "--", *paths, cwd=root)
+        return [name for name in raw.split("\0") if name]
+
+    included_files = names(pathspecs)
+    included = set(included_files)
+    excluded_files = [name for name in names([]) if name not in included]
+    stats = git("diff", "--numstat", "-z", "--no-renames", *trees,
                 "--", *pathspecs, cwd=root)
     if any(row.startswith("-\t-\t") for row in stats.split("\0")):
         return finish_with_error(
@@ -437,12 +441,12 @@ def main() -> int:
             "Code review blocked: binary changes require explicit exclusion or a project ci:review.",
             included_files, excluded, excluded_files,
         )
-    diff = staged_diff(root, pathspecs)
-    if git("write-tree", cwd=root).strip() != tree_before:
+    diff = staged_diff(root, pathspecs, *trees)
+    if snapshot_changed():
         return finish_with_error(
             root,
             started,
-            "Code review blocked: staged index changed while preparing review.",
+            "Code review blocked: HEAD or staged index changed while preparing review.",
             included_files,
             excluded,
             excluded_files,
@@ -547,11 +551,11 @@ def main() -> int:
                 excluded,
                 excluded_files,
             )
-    if git("write-tree", cwd=root).strip() != tree_before:
+    if snapshot_changed():
         return finish_with_error(
             root,
             started,
-            "Code review blocked: staged index changed during review; rerun the review.",
+            "Code review blocked: HEAD or staged index changed during review; rerun the review.",
             included_files,
             excluded,
             excluded_files,
@@ -564,6 +568,7 @@ def main() -> int:
         excluded,
         excluded_files,
         result=result,
+        reviewed_base=base,
     )
     if report is None:
         print("Code review blocked: unable to save review report.", file=sys.stderr)
@@ -581,8 +586,8 @@ def main() -> int:
             file=sys.stderr,
         )
         return 1
-    if git("write-tree", cwd=root).strip() != tree_before:
-        print("Code review blocked: staged index changed while saving report.", file=sys.stderr)
+    if snapshot_changed():
+        print("Code review blocked: HEAD or staged index changed while saving report.", file=sys.stderr)
         return 1
     return 0
 
