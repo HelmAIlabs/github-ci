@@ -2,23 +2,30 @@ name: Config
 on:
   workflow_dispatch:
   workflow_call:
-@CALL_SECRETS@permissions:
+@CALL_SECRETS@    outputs:
+      environment:
+        value: ${{ jobs.target.outputs.environment }}
+permissions:
   contents: read
 jobs:
-  reject-ref:
-    if: ${{ !(@GUARD@) }}
+  target:
     runs-on: ubuntu-latest
+    outputs:
+      environment: ${{ steps.select.outputs.environment }}
     steps:
-      - name: Reject an unsupported branch or tag
+      - id: select
+        shell: bash
         run: |
-          echo "::error::Select a configured deployment branch"
-          exit 1
+          case "$GITHUB_EVENT_NAME:$GITHUB_REF" in
+@TARGETS@
+            *) echo "::error::Select a configured deployment branch"; exit 1 ;;
+          esac
   config:
-    if: @GUARD@
+    needs: target
     runs-on: ubuntu-latest
     environment:
       deployment: false
-      name: ${{ github.ref == 'refs/heads/main' && 'prod' || 'staging' }}
+      name: ${{ needs.target.outputs.environment }}
     steps:
       - name: Check required settings
         env:

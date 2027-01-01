@@ -429,6 +429,18 @@ def workflows():
             )
             + "\n"
         )
+    targets = []
+    for branch in ["main"] + ([args.staging] if args.staging else []):
+        patterns = ["workflow_dispatch:refs/heads/" + branch]
+        if branch in pushes:
+            patterns.append("push:refs/heads/" + branch)
+        environment = "prod" if branch == "main" else "staging"
+        targets.append('            ' + '|'.join(patterns) +
+                       ') echo "environment=' + environment + '" >> "$GITHUB_OUTPUT" ;;')
+    group = "${{ github.ref }}"
+    if args.auto_deploy_var:
+        group = ("${{ github.event_name == 'push' && vars." + args.auto_deploy_var +
+                 " != 'true' && github.run_id || github.ref }}")
     paths = "\n    paths: " + json.dumps(args.push_path) if args.push_path else ""
     verify_push = ""
     if args.verify_push:
@@ -472,6 +484,10 @@ def workflows():
         )
 
     replacements = {
+        "TARGETS": "\n".join(targets),
+        "GROUP": group,
+        "RELEASE_ENV": ("${{ github.ref == 'refs/heads/main' && 'prod' || 'staging' }}"
+                        if args.shared else "${{ needs.config.outputs.environment }}"),
         "VERIFY_PUSH": verify_push,
         "VERIFY_IF": "" if args.strict_deploy else "    if: github.event_name == 'push'\n",
         "DEPLOY_NAME": "    name: " + args.deploy_name + "\n" if args.deploy_name else "",

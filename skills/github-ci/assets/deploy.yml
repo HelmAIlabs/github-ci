@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: deploy-${{ github.ref }}
+  group: deploy-@GROUP@
   cancel-in-progress: false
 jobs:
   verify:
@@ -20,12 +20,12 @@ jobs:
       @DEPLOY_GATE@
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    environment: ${{ github.ref == 'refs/heads/main' && 'prod' || 'staging' }}
+    environment: @RELEASE_ENV@
     steps:
 @SETUP@
       - name: Deploy with project adapter
         env:
-          DEPLOY_ENV: ${{ github.ref == 'refs/heads/main' && 'prod' || 'staging' }}
+          DEPLOY_ENV: @RELEASE_ENV@
 @ENV@
         run: |
           for key in @REQUIRED@; do

@@ -419,9 +419,6 @@ def main() -> int:
         name for name in all_files if name not in included_files
     ]
     diff = staged_diff(root, pathspecs)
-    if not diff.strip():
-        print("Code review skipped: no reviewable staged changes.")
-        return 0
     if git("write-tree", cwd=root).strip() != tree_before:
         return finish_with_error(
             root,
@@ -431,6 +428,9 @@ def main() -> int:
             excluded,
             excluded_files,
         )
+    if not diff.strip():
+        print("Code review skipped: no reviewable staged changes.")
+        return 0
     if len(diff) > MAX_DIFF_CHARS:
         return finish_with_error(
             root,
